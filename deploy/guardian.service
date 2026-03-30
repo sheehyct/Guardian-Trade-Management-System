@@ -1,0 +1,35 @@
+[Unit]
+Description=GUARDIAN Exit Management System
+Documentation=https://github.com/sheehyct/Guardian-Trade-Management-System
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=guardian
+Group=guardian
+WorkingDirectory=/opt/guardian
+EnvironmentFile=/opt/guardian/.env
+ExecStart=/usr/local/bin/uv run python scripts/run_guardian.py
+
+# Graceful shutdown
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Auto-restart on failure (not on clean exit)
+Restart=on-failure
+RestartSec=5
+
+# Security hardening
+ProtectSystem=strict
+ReadWritePaths=/opt/guardian
+NoNewPrivileges=true
+PrivateTmp=true
+
+# Logging via journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=guardian
+
+[Install]
+WantedBy=multi-user.target

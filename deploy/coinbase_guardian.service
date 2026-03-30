@@ -1,0 +1,34 @@
+[Unit]
+Description=Coinbase GUARDIAN - FCM Futures Ratchet Exit Manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=guardian
+Group=guardian
+WorkingDirectory=/opt/guardian
+EnvironmentFile=/opt/guardian/.env
+ExecStart=/usr/local/bin/uv run python scripts/run_coinbase_guardian.py
+
+# Graceful shutdown
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Auto-restart on failure (not on clean exit)
+Restart=on-failure
+RestartSec=10
+
+# Security hardening
+ProtectSystem=strict
+ReadWritePaths=/opt/guardian
+NoNewPrivileges=true
+PrivateTmp=true
+
+# Logging via journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coinbase-guardian
+
+[Install]
+WantedBy=multi-user.target

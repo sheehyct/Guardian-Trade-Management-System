@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Virtual Environment
+.venv/
+
+# Environment secrets
+.env
+!.env.template
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Claude Code settings
+.claude/
+
+# Test/Cache
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# MCP config (may contain API keys)
+.mcp.json
+
+# Runtime data
+logs/
+*.log
+guardian_state.json
+guardian_health.json
+trade_journal.json
+coinbase_state.json
+coinbase_journal.json
+coinbase_health.json
+mirrored_signals.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# TradesViz raw exports (large CSV files, not code)
+docs/tradezviz/

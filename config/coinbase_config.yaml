@@ -1,0 +1,16 @@
+# Coinbase GUARDIAN - FCM Futures Ratchet Exit Manager Configuration
+# Environment variables (COINBASE_* prefix) override these values.
+
+monitoring:
+  position_poll_interval: 30.0   # seconds between position scans
+  price_poll_interval: 1.0       # REST fallback poll interval (seconds)
+  order_check_interval: 10.0     # seconds between order health checks
+
+persistence:
+  state_file: "./coinbase_state.json"
+  trade_journal: "./coinbase_journal.json"
+  health_file: "./coinbase_health.json"
+
+logging:
+  level: "INFO"
+  log_dir: "./logs"

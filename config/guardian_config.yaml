@@ -1,0 +1,32 @@
+# GUARDIAN Exit Rule Configuration
+# Modify these values to adjust exit behavior
+
+exit_rules:
+  # V1: Simple percentage-based exits
+  profit_target_pct: 0.20    # 20% gain -> sell
+  stop_loss_pct: 0.10        # 10% loss -> sell
+  order_duration: "day"       # Day orders
+  max_hold_minutes: null      # Disabled in V1
+  eod_flatten: false          # Off by default (late-day scalping use case)
+  eod_flatten_time: "15:50"   # ET, 10 min before normal close. On half-days
+                              # (13:00 close), offset from close is preserved
+                              # automatically (e.g. 15:50 -> 12:50).
+
+logging:
+  level: "INFO"
+  log_dir: "./logs"
+
+persistence:
+  state_file: "./guardian_state.json"
+  trade_journal: "./trade_journal.json"
+
+# VIX regime monitoring
+vix:
+  enabled: true
+  poll_interval_seconds: 300
+
+# Price monitoring for MFE/MAE tracking
+price_monitor:
+  enabled: true
+  backend: "rest"
+  poll_interval_seconds: 5.0

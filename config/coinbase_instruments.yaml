@@ -1,0 +1,114 @@
+# Coinbase FCM Futures - Per-Instrument Ratchet Parameters
+#
+# Keys MUST match the Coinbase API contract_code (prefix of product_id).
+# Example: product_id "GOL-27MAY26-CDE" -> prefix "GOL" -> matches key "GOL"
+#
+# Verified against Coinbase API on 2026-03-30:
+#   NOL: contract_size=10, price_increment=0.01  -> tick_value = 10 * 0.01 = 0.10
+#   GOL: contract_size=1,  price_increment=0.10  -> tick_value = 1  * 0.10 = 0.10
+#   SLR: contract_size=50,  price_increment=0.005 -> tick_value = 50 * 0.005 = 0.25
+#
+# ratchet_step: ticks of favorable move to trigger SL adjustment
+# sl_trail_ratio: fraction of favorable move to protect (0.0-1.0)
+# breakeven_threshold: ticks to move SL to breakeven
+# breakeven_buffer: ticks above/below entry for breakeven SL (noise protection)
+# extend_tp: whether to extend TP as price approaches
+# tp_extension_ratio: how much to extend TP (fraction of remaining distance)
+# max_ratchets: cap on SL adjustments
+
+instruments:
+  # NOL (Nano Crude Oil) removed -- not managed by GUARDIAN currently.
+  # To re-enable, uncomment and adjust parameters.
+  # NOL:
+  #   display_name: "Nano Crude Oil"
+  #   tick_size: 0.01
+  #   tick_value: 0.10
+  #   default_tp_ticks: 150
+  #   default_sl_ticks: 80
+  #   ratchet:
+  #     ratchet_step: 50
+  #     sl_trail_ratio: 0.6
+  #     breakeven_threshold: 50
+  #     breakeven_buffer: 5
+  #     extend_tp: true
+  #     tp_extension_ratio: 0.5
+  #     max_ratchets: 10
+
+  GOL:
+    display_name: "Nano Gold"
+    tick_size: 0.10
+    tick_value: 0.10
+    # TP is a distant ceiling; ratcheting SL is the primary exit mechanism.
+    # Informed by Clenow/Carver/AQR research on trend-following exits.
+    default_tp_ticks: 300
+    default_sl_ticks: 100
+    ratchet:
+      ratchet_step: 30
+      sl_trail_ratio: 0.6
+      breakeven_threshold: 50
+      breakeven_buffer: 60
+      extend_tp: true
+      tp_extension_ratio: 0.5
+      max_ratchets: 50
+      # Broker safety net: limit offset from stop trigger (100 ticks = $10.00)
+      # Primary exit is client-side soft stop with market order
+      sl_slippage_ticks: 100
+
+  SLR:
+    display_name: "Nano Silver"
+    tick_size: 0.005
+    tick_value: 0.25
+    # 50 troy oz * $71/oz = $3,550 notional
+    # RT fees (maker entry + taker soft-stop exit) = ~$5.33
+    # breakeven_buffer=24 ticks * $0.25 = $6.00/contract (covers $5.33 fees)
+    default_tp_ticks: 200
+    default_sl_ticks: 100
+    ratchet:
+      ratchet_step: 60
+      sl_trail_ratio: 0.5
+      breakeven_threshold: 40
+      breakeven_buffer: 24
+      extend_tp: true
+      tp_extension_ratio: 0.5
+      max_ratchets: 50
+      sl_slippage_ticks: 200
+
+  # BIP (Nano Bitcoin Perpetual) -- weekend test instrument.
+  # Key corrected from "BTC-PERP" to "BIP" to match Coinbase product prefix.
+  # Verified via get_product('BIP-20DEC30-CDE') on 2026-03-29:
+  #   contract_size=0.01 BTC, price_increment=5 -> tick_value = 0.01 * 5 = 0.05
+  #   1 tick = $5 price move = $0.05/contract
+  #   breakeven_buffer=120 ticks = $600 price = $6.00/contract (covers $5.76 fees)
+  BIP:
+    display_name: "Nano Bitcoin Perpetual"
+    tick_size: 5.0
+    tick_value: 0.05
+    default_tp_ticks: 500
+    default_sl_ticks: 200
+    ratchet:
+      ratchet_step: 50
+      sl_trail_ratio: 0.5
+      breakeven_threshold: 50
+      breakeven_buffer: 120
+      extend_tp: true
+      tp_extension_ratio: 0.5
+      max_ratchets: 50
+      sl_slippage_ticks: 40
+
+  # ETH-PERP removed -- not actively traded.
+  # To re-enable, uncomment and adjust parameters.
+  # ETH-PERP:
+  #   display_name: "Nano Ethereum Perpetual"
+  #   tick_size: 0.01
+  #   tick_value: 0.01
+  #   default_tp_ticks: 3000
+  #   default_sl_ticks: 1500
+  #   ratchet:
+  #     ratchet_step: 500
+  #     sl_trail_ratio: 0.6
+  #     breakeven_threshold: 750
+  #     breakeven_buffer: 100
+  #     extend_tp: true
+  #     tp_extension_ratio: 0.5
+  #     max_ratchets: 15
+  #     sl_slippage_ticks: 500

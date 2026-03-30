@@ -1,0 +1,194 @@
+# GUARDIAN Exit Profiles
+# Generated from historical MFE/MAE analysis
+#
+# IMPORTANT: These are data-informed starting points, not optimized parameters.
+# The data tells us DIRECTION (targets too low, stops too tight for options)
+# but cannot account for DTE, IV regime, time of day, or position sizing.
+#
+# Key finding: Cheap options swing wildly. Fixed percentage stops are a poor
+# mechanism for 0DTE/short-DTE options. Trailing stops and time-based exits
+# will likely outperform static brackets. Phase 1 uses OCO brackets only;
+# trailing stops are a Phase 3 deliverable.
+#
+# For Phase 1 deployment: the profit_target_pct and stop_loss_pct values
+# are used for OCO bracket calculation. Trailing stop fields are stored
+# for future use but not yet implemented.
+#
+# Lookup order: exact key (asset_type_price_bucket) -> asset_type -> default
+
+profiles:
+
+  # Fallback for any unrecognized category
+  default:
+    profit_target_pct: 0.20
+    stop_loss_pct: 0.15
+    trailing_stop_enabled: false
+    trailing_stop_activation_pct:
+    trailing_stop_distance_pct:
+    max_hold_minutes:
+    eod_flatten: false
+    eod_flatten_time: "15:50"
+    sample_size: 0
+    source: manual
+
+  # -- INDEX ETF OPTIONS (SPY, QQQ, IWM, SPX, etc.) --
+
+  # 65 trades, high confidence. Median MFE +8%, P75 +89% (huge variance).
+  # Winner MAE P90 = 83% -- cheap 0DTE calls swing enormously.
+  # 71% of trades give back >10% from peak.
+  index_etf_call_cheap:
+    profit_target_pct: 0.30
+    stop_loss_pct: 0.50
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.15
+    max_hold_minutes:
+    sample_size: 65
+    source: adaptive
+    confidence: high
+
+  # 81 trades, high confidence. Median MFE +25%, P75 +84%.
+  # Winner MAE P90 = 68%. 75% give back >10%.
+  index_etf_put_cheap:
+    profit_target_pct: 0.35
+    stop_loss_pct: 0.50
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.20
+    max_hold_minutes:
+    sample_size: 81
+    source: adaptive
+    confidence: high
+
+  # Moderate-priced index ETF calls ($2.00-$8.00). Less leverage than cheap,
+  # tighter distribution. Use similar trailing params to equity_call_moderate.
+  index_etf_call_moderate:
+    profit_target_pct: 0.25
+    stop_loss_pct: 0.35
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.12
+    max_hold_minutes:
+    sample_size: 0
+    source: manual
+    confidence: low
+
+  # Moderate-priced index ETF puts ($2.00-$8.00).
+  index_etf_put_moderate:
+    profit_target_pct: 0.25
+    stop_loss_pct: 0.35
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.15
+    max_hold_minutes:
+    sample_size: 0
+    source: manual
+    confidence: low
+
+  # -- EQUITY OPTIONS --
+
+  # 151 trades, high confidence. Median MFE +22%, P75 +61%.
+  # Winner MAE P90 = 46%. 56% give back >10%.
+  equity_call_cheap:
+    profit_target_pct: 0.30
+    stop_loss_pct: 0.40
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.15
+    max_hold_minutes:
+    sample_size: 151
+    source: adaptive
+    confidence: high
+
+  # 151 trades, high confidence. Median MFE +22%, P75 +80%.
+  # Winner MAE P90 = 41%. 57% give back >10%.
+  equity_put_cheap:
+    profit_target_pct: 0.35
+    stop_loss_pct: 0.40
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.15
+    max_hold_minutes:
+    sample_size: 151
+    source: adaptive
+    confidence: high
+
+  # 33 trades, moderate confidence. Median MFE +7%, P75 +47%.
+  # Higher premium = less leverage, tighter distribution.
+  equity_call_moderate:
+    profit_target_pct: 0.20
+    stop_loss_pct: 0.30
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.10
+    max_hold_minutes:
+    sample_size: 33
+    source: adaptive
+    confidence: moderate
+
+  # 25 trades, moderate confidence. Median MFE +25%, P75 +58%.
+  equity_put_moderate:
+    profit_target_pct: 0.30
+    stop_loss_pct: 0.35
+    trailing_stop_enabled: true
+    trailing_stop_activation_pct: 0.10
+    trailing_stop_distance_pct: 0.15
+    max_hold_minutes:
+    sample_size: 25
+    source: adaptive
+    confidence: moderate
+
+  # -- EQUITY SHARES --
+
+  # 48 trades, moderate confidence. Median MFE +4%, P75 +7%.
+  # Very different from options -- tight, stock-like behavior.
+  equity_shares:
+    profit_target_pct: 0.10
+    stop_loss_pct: 0.08
+    trailing_stop_enabled: false
+    trailing_stop_activation_pct:
+    trailing_stop_distance_pct:
+    max_hold_minutes:
+    sample_size: 48
+    source: adaptive
+    confidence: moderate
+
+# -- VIX REGIME OVERRIDES --
+#
+# When VIX is in an elevated regime, these overrides replace specific
+# fields in the base profile. Only listed fields are overridden;
+# unlisted fields (trailing_stop_enabled, etc.) inherit from the base.
+#
+# Regimes: low (<15) and normal (15-18) use base profiles with no override.
+#
+# Rationale: In elevated+ VIX, 0DTE index options reach MFE rapidly
+# but the window to exit is narrow. Theta decay means the underlying
+# revisiting the same price does NOT mean the option revisits the same value.
+# Lower targets capture the first move; tighter stops limit damage from
+# whipsaw reversals.
+
+vix_regimes:
+
+  elevated:  # VIX 18-22
+    index_etf_call_cheap:
+      profit_target_pct: 0.20
+      stop_loss_pct: 0.40
+    index_etf_put_cheap:
+      profit_target_pct: 0.20
+      stop_loss_pct: 0.40
+
+  dangerous:  # VIX 22-28
+    index_etf_call_cheap:
+      profit_target_pct: 0.15
+      stop_loss_pct: 0.35
+    index_etf_put_cheap:
+      profit_target_pct: 0.15
+      stop_loss_pct: 0.35
+
+  crisis:  # VIX > 28
+    index_etf_call_cheap:
+      profit_target_pct: 0.15
+      stop_loss_pct: 0.30
+    index_etf_put_cheap:
+      profit_target_pct: 0.15
+      stop_loss_pct: 0.30
