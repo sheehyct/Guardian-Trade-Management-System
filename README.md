@@ -6,14 +6,12 @@ Automated exit management for discretionary trade entries.
 
 GUARDIAN monitors brokerage accounts for manually-entered positions and
 automatically attaches exit brackets -- profit targets, stop losses, and
-trailing stops -- so the trader can walk away after entry. Exit parameters
-are data-driven, derived from historical MFE/MAE (maximum favorable/adverse
-excursion) analysis segmented across 16 trade categories.
-
-The system supports two broker backends: Tradier for 0-3 DTE SPY/QQQ options
-and Coinbase for FCM nano futures (gold, silver). Both share the same core
-design -- async-first Python, Pydantic configuration, atomic JSON persistence,
-and mandatory dry-run mode on all order-mutating methods.
+trailing or ratcheting stops -- so the trader can walk away after entry.
+Two broker backends are supported: Tradier for 0-3 DTE SPY/QQQ options and
+Coinbase for FCM nano futures. Both share the same foundations: async-first
+Python (httpx, websockets), Pydantic configuration, atomic JSON state
+persistence, dry-run mode on every order-mutating call, and data-driven
+exits derived from historical MFE/MAE analysis across 16 trade categories.
 
 ## Features
 
@@ -33,11 +31,14 @@ and mandatory dry-run mode on all order-mutating methods.
 
 | Capability | Detail |
 |---|---|
-| Instruments | Nano gold (GOL), nano silver (SLR) |
-| Price feed | REST polling with parallel per-product fetches |
-| Ratchet stops | Multi-step SL tightening (breakeven, progressive ratchet) |
-| TP extension | Push profit target further as price approaches |
-| Position detection | Startup reconciliation, mid-run re-scan |
+| Instruments | Nano gold (GOL), nano silver (SLR), nano bitcoin (BIP). Nano crude (NOL) is available in the YAML, commented out by default. |
+| Price feed | REST polling with parallel per-product fetches; product-book endpoint for accurate bid/ask on FCM |
+| Ratchet soft stop | Client-side market stop ratchets in memory as price advances; fires via market order with verified-flat journal attribution |
+| Disaster stop (Phase 3) | Static wide broker stop-limit, placed once at adoption and never trailed; decoupled from the ratcheting soft stop |
+| TP scale-out ladder | Optional multi-rung take-profit ladder that replaces the legacy single-TP extension; rung quantities must sum to 1.0 |
+| Startup reconciliation | Interactive pre-flight menu confirms every managed position matches broker truth; per-scan divergence detection halts management on any bracket whose state drifts mid-session |
+| Tick logger + regime tagger | Passive JSONL capture of price ticks with ATR-bucketed regime tags for post-run analysis |
+| CLI overrides | `--only`, `--skip`, `--disable-ladder`, `--no-tick-log`, `--dry-run` select or suppress behaviors per run |
 | Order health | Periodic verification of open orders on broker |
 
 ### Shared
@@ -46,7 +47,31 @@ and mandatory dry-run mode on all order-mutating methods.
 - Dry-run mode on all order-mutating methods
 - Trade journal with completed trade records
 - Health check monitoring with heartbeat tracking
-- VIX regime detection for volatility-adjusted parameters
+- Startup reconciliation as a hard safety gate before the event loop starts
+- Mid-session divergence detection on every scan
+- VIX regime detection for volatility-adjusted parameters (Tradier)
+
+## Safety architecture
+
+GUARDIAN treats "manage only what the broker confirms" as a hard precondition.
+Safety is enforced in two layers:
+
+1. **Startup reconciliation (S1a).** Before the event loop begins, the Coinbase
+   startup flow reads broker truth for each managed instrument and walks the
+   operator through an interactive menu. Every active bracket must satisfy
+   `broker_side == bracket.side AND broker_qty >= managed_quantity` before the
+   loop is allowed to start. A non-TTY startup (no interactive terminal) that
+   detects any divergence aborts rather than guessing.
+2. **Per-scan divergence detection (S3).** While running, every position scan
+   re-checks managed brackets against broker truth. Any mismatch transitions
+   the bracket to `status="diverged"` and halts further management on it,
+   without removing it from the tracker. The bracket stays in the journal,
+   no automated action is taken, and the operator is alerted.
+
+An optional `on_position_diverged` hook is exposed on both the startup
+reconciler and the position detector. The hook passes the diverged bracket
+and the observed broker snapshot, making it easy to plug in future alerting
+integrations (Slack, email, SMS) without touching the core safety logic.
 
 ## Architecture
 
@@ -65,6 +90,10 @@ and mandatory dry-run mode on all order-mutating methods.
     |  ExitManager       |           |  RatchetManager        |
     |  TrailingStopMgr   |           |  PositionDetector      |
     |  PriceMonitor      |           |  CoinbasePriceFeed     |
+    |                    |           |  TickLogger            |
+    |                    |           |  RegimeTagger          |
+    |                    |           |  TPLadder              |
+    |                    |           |  StartupReconciler     |
     +---------+----------+           +------------+-----------+
               |                                   |
               +-----------------+-----------------+
@@ -85,6 +114,7 @@ and mandatory dry-run mode on all order-mutating methods.
 - **Protocol interfaces.** `PriceSource` is a Protocol, enabling structural typing and easy test doubles.
 - **Data + behavior separation.** `ExitBracket` / `RatchetBracket` are mutable dataclasses; managers hold the logic.
 - **Three-layer config.** Environment variables > `.env` file > YAML profiles > defaults, via pydantic-settings.
+- **Reconcile before act.** GUARDIAN never silently manages a divergent position. If broker truth contradicts local state, the system stops acting on that bracket rather than guessing.
 
 ## Quick start
 
@@ -123,6 +153,9 @@ uv run python scripts/run_coinbase_guardian.py
 
 # Coinbase -- dry-run
 uv run python scripts/run_coinbase_guardian.py --dry-run
+
+# Coinbase -- manage only GOL, skip the TP ladder for this session
+uv run python scripts/run_coinbase_guardian.py --only GOL --disable-ladder
 ```
 
 ## Configuration
@@ -141,6 +174,24 @@ uv run python scripts/run_coinbase_guardian.py --dry-run
 | `.env` | API credentials, sandbox toggle, paths |
 | `config/exit_profiles.yaml` | Data-driven exit parameters per trade category |
 | `config/coinbase_instruments.yaml` | Per-instrument ratchet parameters for futures |
+| `config/coinbase_config.yaml` | Coinbase runtime config; `tick_logger` section controls passive JSONL tick capture |
+
+**Coinbase per-instrument YAML fields:**
+
+| Field | Type | Purpose |
+|---|---|---|
+| `ratchet.tp_ladder` | list of `{ticks, qty_pct}` | Scale-out take-profit ladder; `qty_pct` values must sum to 1.0 |
+| `ratchet.disaster_stop_multiplier` | float (>= 1.0) | Broker disaster stop distance = `default_sl_ticks * multiplier` |
+| `regime.atr_pct_thresholds` | `[float, float]` | Per-instrument regime bucket overrides (low/med/high) |
+| `long_term_hold` | int (>= 0) | Contracts to leave unmanaged at adoption |
+
+**CLI overrides (Coinbase):**
+
+- `--only KEYS` -- manage only listed instruments this session
+- `--skip KEYS` -- exclude listed instruments this session (mutually exclusive with `--only`)
+- `--disable-ladder [KEYS]` -- disable TP ladder for all instruments (bare) or specific ones (comma list)
+- `--no-tick-log` -- disable the Phase 1 tick logger for this run
+- `--dry-run` -- log only, no orders placed
 
 ## Testing
 
@@ -212,23 +263,37 @@ guardian/
     client.py                Coinbase Advanced Trade API wrapper
     position_tracker.py      Atomic state persistence
     ratchet_manager.py       Ratchet evaluate/dispatch logic
-    position_detector.py     Position discovery + order health
+    position_detector.py     Position discovery + per-scan divergence detection
     price_feed.py            REST polling price feed
     event_loop.py            Orchestrator (price -> ratchet pipeline)
+    tick_logger.py           Passive JSONL capture of price ticks
+    regime_tagger.py         ATR-bucketed regime tagging per tick
+    tp_ladder.py             Multi-rung take-profit scale-out
+    startup_reconciler.py    Broker-truth reconciliation before event loop
+    startup_menu.py          Interactive pre-flight confirmation menu
+    startup_flow.py          Startup orchestration (menu + reconciler)
+    cli_overrides.py         --only / --skip / --disable-ladder plumbing
 scripts/
-  run_guardian.py            Tradier entry point
-  run_coinbase_guardian.py   Coinbase entry point
-  smoke_test_sandbox.py      Tradier sandbox connectivity test
-  smoke_test_coinbase.py     Coinbase API connectivity test
+  run_guardian.py                   Tradier entry point
+  run_coinbase_guardian.py          Coinbase entry point
+  smoke_test_sandbox.py             Tradier sandbox connectivity test
+  smoke_test_coinbase.py            Coinbase API connectivity test
+  model_ratchet_params.py           Historical ratchet parameter sweep
+  validate_regime_tagger_phase1_6.py Regime tagger calibration validation
+  generate_trade_report.py          Trade report builder
+  migrate_journal_to_jsonl.py       Journal format migration utility
 config/
   exit_profiles.yaml         Data-driven exit profiles
   coinbase_instruments.yaml  Per-instrument ratchet parameters
+  coinbase_config.yaml       Coinbase runtime + tick_logger config
+  guardian_config.yaml       Tradier runtime config
 deploy/
   guardian.service           Tradier systemd unit
   coinbase_guardian.service  Coinbase systemd unit
   check_health.py            Standalone health checker (stdlib only)
-tests/                       680+ tests
-docs/                        Project specification, handoff log, deployment guides
+  guardian-logrotate         logrotate rules for journald output
+tests/                       1050+ tests
+docs/                        Project specification, deployment guide, risk register
 ```
 
 ## Risk disclaimer
