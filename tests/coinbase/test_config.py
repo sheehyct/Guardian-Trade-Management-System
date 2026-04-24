@@ -10,6 +10,7 @@ from guardian.coinbase.config import (
     CoinbaseGuardianConfig,
     InstrumentConfig,
     RatchetParams,
+    RegimeConfig,
     _load_instruments,
     load_coinbase_config,
 )
@@ -25,44 +26,124 @@ class TestRatchetParams:
     def test_sl_trail_ratio_too_high(self):
         with pytest.raises(ValueError, match="sl_trail_ratio"):
             RatchetParams(
-                ratchet_step=50, sl_trail_ratio=1.5, breakeven_threshold=50,
+                ratchet_step=50,
+                sl_trail_ratio=1.5,
+                breakeven_threshold=50,
                 breakeven_buffer=5,
             )
 
     def test_sl_trail_ratio_zero(self):
         with pytest.raises(ValueError, match="sl_trail_ratio"):
             RatchetParams(
-                ratchet_step=50, sl_trail_ratio=0.0, breakeven_threshold=50,
+                ratchet_step=50,
+                sl_trail_ratio=0.0,
+                breakeven_threshold=50,
                 breakeven_buffer=5,
             )
 
     def test_negative_ratchet_step(self):
         with pytest.raises(ValueError, match="ratchet_step"):
             RatchetParams(
-                ratchet_step=-10, sl_trail_ratio=0.5, breakeven_threshold=50,
+                ratchet_step=-10,
+                sl_trail_ratio=0.5,
+                breakeven_threshold=50,
                 breakeven_buffer=5,
             )
 
     def test_negative_breakeven_threshold(self):
         with pytest.raises(ValueError, match="breakeven_threshold"):
             RatchetParams(
-                ratchet_step=50, sl_trail_ratio=0.5, breakeven_threshold=-1,
+                ratchet_step=50,
+                sl_trail_ratio=0.5,
+                breakeven_threshold=-1,
                 breakeven_buffer=5,
             )
 
     def test_zero_max_ratchets(self):
         with pytest.raises(ValueError, match="max_ratchets"):
             RatchetParams(
-                ratchet_step=50, sl_trail_ratio=0.5, breakeven_threshold=50,
-                breakeven_buffer=5, max_ratchets=0,
+                ratchet_step=50,
+                sl_trail_ratio=0.5,
+                breakeven_threshold=50,
+                breakeven_buffer=5,
+                max_ratchets=0,
             )
 
-    def test_negative_tp_extension_ratio(self):
-        with pytest.raises(ValueError, match="tp_extension_ratio"):
+    def test_buffer_exceeds_threshold_rejected(self):
+        """breakeven_buffer > breakeven_threshold causes stop placement beyond market price."""
+        with pytest.raises(ValueError, match="breakeven_buffer"):
             RatchetParams(
-                ratchet_step=50, sl_trail_ratio=0.5, breakeven_threshold=50,
-                breakeven_buffer=5, tp_extension_ratio=-0.1,
+                ratchet_step=50,
+                sl_trail_ratio=0.6,
+                breakeven_threshold=50,
+                breakeven_buffer=60,
             )
+
+    def test_buffer_equals_threshold_rejected(self):
+        """breakeven_buffer == breakeven_threshold is also invalid (stop at exact trigger price)."""
+        with pytest.raises(ValueError, match="breakeven_buffer"):
+            RatchetParams(
+                ratchet_step=50,
+                sl_trail_ratio=0.6,
+                breakeven_threshold=50,
+                breakeven_buffer=50,
+            )
+
+    def test_buffer_below_threshold_accepted(self):
+        """breakeven_buffer < breakeven_threshold is the valid configuration."""
+        params = RatchetParams(
+            ratchet_step=50,
+            sl_trail_ratio=0.6,
+            breakeven_threshold=80,
+            breakeven_buffer=60,
+        )
+        assert params.breakeven_buffer == 60
+        assert params.breakeven_threshold == 80
+
+    def test_disaster_stop_multiplier_default(self):
+        """Phase 3: disaster_stop_multiplier defaults to 1.5."""
+        params = RatchetParams(
+            ratchet_step=50,
+            sl_trail_ratio=0.6,
+            breakeven_threshold=50,
+            breakeven_buffer=5,
+        )
+        assert params.disaster_stop_multiplier == 1.5
+
+    def test_disaster_stop_multiplier_custom(self):
+        """Phase 3: per-instrument override is accepted."""
+        params = RatchetParams(
+            ratchet_step=50,
+            sl_trail_ratio=0.6,
+            breakeven_threshold=50,
+            breakeven_buffer=5,
+            disaster_stop_multiplier=2.0,
+        )
+        assert params.disaster_stop_multiplier == 2.0
+
+    def test_disaster_stop_multiplier_below_one_rejected(self):
+        """Phase 3: multiplier < 1.0 would place disaster stop INSIDE the
+        soft stop, defeating the safety-net role."""
+        with pytest.raises(ValueError, match="disaster_stop_multiplier"):
+            RatchetParams(
+                ratchet_step=50,
+                sl_trail_ratio=0.6,
+                breakeven_threshold=50,
+                breakeven_buffer=5,
+                disaster_stop_multiplier=0.9,
+            )
+
+    def test_disaster_stop_multiplier_exactly_one_accepted(self):
+        """Phase 3: multiplier == 1.0 places disaster stop at the same
+        distance as the soft stop. Allowed (edge case, not recommended)."""
+        params = RatchetParams(
+            ratchet_step=50,
+            sl_trail_ratio=0.6,
+            breakeven_threshold=50,
+            breakeven_buffer=5,
+            disaster_stop_multiplier=1.0,
+        )
+        assert params.disaster_stop_multiplier == 1.0
 
 
 class TestInstrumentConfig:
@@ -75,16 +156,103 @@ class TestInstrumentConfig:
     def test_zero_tick_size(self, ratchet_params):
         with pytest.raises(ValueError, match="tick_size"):
             InstrumentConfig(
-                display_name="Bad", tick_size=0.0, tick_value=1.0,
-                default_tp_ticks=100, default_sl_ticks=50, ratchet=ratchet_params,
+                display_name="Bad",
+                tick_size=0.0,
+                tick_value=1.0,
+                default_tp_ticks=100,
+                default_sl_ticks=50,
+                ratchet=ratchet_params,
             )
 
     def test_negative_tick_value(self, ratchet_params):
         with pytest.raises(ValueError, match="tick_value"):
             InstrumentConfig(
-                display_name="Bad", tick_size=0.01, tick_value=-1.0,
-                default_tp_ticks=100, default_sl_ticks=50, ratchet=ratchet_params,
+                display_name="Bad",
+                tick_size=0.01,
+                tick_value=-1.0,
+                default_tp_ticks=100,
+                default_sl_ticks=50,
+                ratchet=ratchet_params,
             )
+
+    def test_long_term_hold_defaults_to_zero(self, cl_instrument):
+        assert cl_instrument.long_term_hold == 0
+
+    def test_long_term_hold_accepts_positive(self, ratchet_params):
+        inst = InstrumentConfig(
+            display_name="Test",
+            tick_size=0.01,
+            tick_value=1.0,
+            default_tp_ticks=100,
+            default_sl_ticks=50,
+            ratchet=ratchet_params,
+            long_term_hold=2,
+        )
+        assert inst.long_term_hold == 2
+
+    def test_long_term_hold_rejects_negative(self, ratchet_params):
+        with pytest.raises(ValueError, match="long_term_hold"):
+            InstrumentConfig(
+                display_name="Test",
+                tick_size=0.01,
+                tick_value=1.0,
+                default_tp_ticks=100,
+                default_sl_ticks=50,
+                ratchet=ratchet_params,
+                long_term_hold=-1,
+            )
+
+
+class TestRegimeConfig:
+    """Validation tests for per-instrument regime threshold overrides (Phase 1.6)."""
+
+    def test_none_thresholds_allowed(self):
+        cfg = RegimeConfig()
+        assert cfg.atr_pct_thresholds is None
+
+    def test_valid_thresholds(self):
+        cfg = RegimeConfig(atr_pct_thresholds=(0.15, 0.40))
+        assert cfg.atr_pct_thresholds == (0.15, 0.40)
+
+    def test_negative_threshold_rejected(self):
+        with pytest.raises(ValueError, match="must be positive"):
+            RegimeConfig(atr_pct_thresholds=(-0.1, 0.4))
+
+    def test_zero_threshold_rejected(self):
+        with pytest.raises(ValueError, match="must be positive"):
+            RegimeConfig(atr_pct_thresholds=(0.0, 0.4))
+
+    def test_low_greater_than_med_rejected(self):
+        with pytest.raises(ValueError, match="low_max < med_max"):
+            RegimeConfig(atr_pct_thresholds=(0.5, 0.3))
+
+    def test_equal_thresholds_rejected(self):
+        with pytest.raises(ValueError, match="low_max < med_max"):
+            RegimeConfig(atr_pct_thresholds=(0.3, 0.3))
+
+    def test_instrument_accepts_regime_override(self, ratchet_params):
+        inst = InstrumentConfig(
+            display_name="Test",
+            tick_size=0.01,
+            tick_value=1.0,
+            default_tp_ticks=100,
+            default_sl_ticks=50,
+            ratchet=ratchet_params,
+            regime=RegimeConfig(atr_pct_thresholds=(0.15, 0.40)),
+        )
+        assert inst.regime is not None
+        assert inst.regime.atr_pct_thresholds == (0.15, 0.40)
+
+    def test_instrument_regime_defaults_to_none(self, ratchet_params):
+        inst = InstrumentConfig(
+            display_name="Test",
+            tick_size=0.01,
+            tick_value=1.0,
+            default_tp_ticks=100,
+            default_sl_ticks=50,
+            ratchet=ratchet_params,
+        )
+        assert inst.regime is None
 
 
 class TestCoinbaseApiConfig:
@@ -102,10 +270,13 @@ class TestCoinbaseApiConfig:
         assert config.is_configured is False
 
     def test_env_prefix(self):
-        with patch.dict(os.environ, {
-            "COINBASE_API_KEY_NAME": "org/key",
-            "COINBASE_API_KEY_SECRET": "secret",
-        }):
+        with patch.dict(
+            os.environ,
+            {
+                "COINBASE_API_KEY_NAME": "org/key",
+                "COINBASE_API_KEY_SECRET": "secret",
+            },
+        ):
             config = CoinbaseApiConfig()
             assert config.api_key_name == "org/key"
             assert config.api_key_secret == "secret"

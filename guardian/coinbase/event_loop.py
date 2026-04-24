@@ -36,6 +36,8 @@ class CoinbaseEventLoop:
         position_detector: PositionDetector,
         tracker: CoinbasePositionTracker,
         health_check=None,
+        on_new_product=None,
+        skip_set: set[str] | None = None,
     ):
         self._config = config
         self._feed = price_feed
@@ -43,6 +45,16 @@ class CoinbaseEventLoop:
         self._detector = position_detector
         self._tracker = tracker
         self._health = health_check
+        # Optional async callable invoked with a single product_id whenever a
+        # new position is adopted. Used by run_coinbase_guardian.py to extend
+        # the tick logger's WS subscription at runtime. Failures are logged
+        # but must never abort the main event loop.
+        self._on_new_product = on_new_product
+        # S1a (GUARDIAN-33): product_ids the operator told the startup menu
+        # to skip this session. Passed to detect_positions on every scan so
+        # the periodic loop does not re-adopt a position the operator chose
+        # to leave alone. Empty set (not None) keeps membership checks cheap.
+        self._skip_set: set[str] = set(skip_set) if skip_set else set()
         self._running = False
         self._shutdown_event = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
@@ -59,15 +71,18 @@ class CoinbaseEventLoop:
 
         # Initial position detection
         logger.info("Running initial position detection...")
-        new_brackets = await self._detector.detect_positions()
+        new_brackets = await self._detector.detect_positions(skip_products=self._skip_set)
         for bracket in new_brackets:
             self._feed.subscribe({bracket.product_id})
-            logger.info("Monitoring %s %s @ %.4f",
-                        bracket.product_id, bracket.side, bracket.entry_price)
+            await self._notify_new_product(bracket.product_id)
+            logger.info(
+                "Monitoring %s %s @ %.4f", bracket.product_id, bracket.side, bracket.entry_price
+            )
 
         # Subscribe to any positions already in the tracker (crash recovery)
         for bracket in self._tracker.get_active_positions():
             self._feed.subscribe({bracket.product_id})
+            await self._notify_new_product(bracket.product_id)
 
         # Start price feed
         await self._feed.start()
@@ -101,8 +116,7 @@ class CoinbaseEventLoop:
                 logger.exception("Health file startup update failed")
 
         logger.info(
-            "Coinbase GUARDIAN event loop started "
-            "(position scan: %.0fs, order health: %.0fs)",
+            "Coinbase GUARDIAN event loop started (position scan: %.0fs, order health: %.0fs)",
             self._config.position_poll_interval,
             self._config.order_check_interval,
         )
@@ -174,7 +188,8 @@ class CoinbaseEventLoop:
             except Exception:
                 logger.exception(
                     "Error processing price update for %s (price=%.4f)",
-                    product_id, update.price,
+                    product_id,
+                    update.price,
                 )
 
         if changed:
@@ -198,12 +213,15 @@ class CoinbaseEventLoop:
                 pass
 
             try:
-                new_brackets = await self._detector.detect_positions()
+                new_brackets = await self._detector.detect_positions(skip_products=self._skip_set)
                 for bracket in new_brackets:
                     self._feed.subscribe({bracket.product_id})
+                    await self._notify_new_product(bracket.product_id)
                     logger.info(
                         "New position detected: %s %s @ %.4f",
-                        bracket.product_id, bracket.side, bracket.entry_price,
+                        bracket.product_id,
+                        bracket.side,
+                        bracket.entry_price,
                     )
 
                 # Unsubscribe closed positions from price feed
@@ -232,6 +250,22 @@ class CoinbaseEventLoop:
                 break
             except Exception:
                 logger.exception("Order health check error (will retry next cycle)")
+
+    async def _notify_new_product(self, product_id: str) -> None:
+        """Invoke the on_new_product callback, swallowing any exception.
+
+        The tick logger's WS subscribe call is best-effort: if it fails the
+        main event loop must continue running. Callers guarantee the callback
+        is awaitable; non-awaitable returns are ignored.
+        """
+        if self._on_new_product is None:
+            return
+        try:
+            result = self._on_new_product(product_id)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            logger.exception("on_new_product callback failed for %s (non-fatal)", product_id)
 
     def _drain_closed_subscriptions(self) -> None:
         """Unsubscribe closed positions from the price feed.

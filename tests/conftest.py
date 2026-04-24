@@ -1,7 +1,5 @@
 """Shared test fixtures for GUARDIAN test suite."""
 
-from pathlib import Path
-
 import pytest
 
 from guardian.config import ExitRules, GuardianConfig, TradierConfig
@@ -31,7 +29,7 @@ def guardian_config(tradier_config, exit_rules, tmp_path):
         exit_rules=exit_rules,
         log_dir=tmp_path / "logs",
         state_file=tmp_path / "guardian_state.json",
-        trade_journal_path=tmp_path / "trade_journal.json",
+        trade_journal_path=tmp_path / "trade_journal.jsonl",
         dry_run=False,
     )
 

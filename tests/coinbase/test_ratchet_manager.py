@@ -10,7 +10,6 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 from guardian.coinbase.client import CoinbaseAPIError
-from guardian.coinbase.models import RatchetBracket, round_to_tick
 from guardian.coinbase.position_tracker import CoinbasePositionTracker
 from guardian.coinbase.ratchet_manager import RatchetManager
 
@@ -18,6 +17,7 @@ from guardian.coinbase.ratchet_manager import RatchetManager
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def mock_client():
@@ -27,11 +27,13 @@ def mock_client():
     client.create_limit_order = AsyncMock(return_value="new-tp-456")
     client.create_market_order = AsyncMock(return_value="market-order-789")
     client.edit_order = AsyncMock(return_value="edited-order-456")
-    client.get_position = AsyncMock(return_value={
-        "product_id": "CL-28MAR26-CDE",
-        "side": "LONG",
-        "number_of_contracts": "1",
-    })
+    client.get_position = AsyncMock(
+        return_value={
+            "product_id": "CL-28MAR26-CDE",
+            "side": "LONG",
+            "number_of_contracts": "1",
+        }
+    )
     return client
 
 
@@ -50,6 +52,7 @@ def ratchet_mgr(mock_client, mock_tracker):
 # ---------------------------------------------------------------------------
 # MFE/MAE tracking
 # ---------------------------------------------------------------------------
+
 
 class TestUpdateExtremes:
     """MFE/MAE tracking via _update_extremes."""
@@ -83,6 +86,7 @@ class TestUpdateExtremes:
 # ---------------------------------------------------------------------------
 # Breakeven logic
 # ---------------------------------------------------------------------------
+
 
 class TestBreakeven:
     """Breakeven threshold and price calculation tests."""
@@ -130,6 +134,7 @@ class TestBreakeven:
 # ---------------------------------------------------------------------------
 # Ratchet step logic
 # ---------------------------------------------------------------------------
+
 
 class TestRatchetSteps:
     """Ratchet step calculation and triggering."""
@@ -186,34 +191,10 @@ class TestRatchetSteps:
 # TP extension
 # ---------------------------------------------------------------------------
 
-class TestTPExtension:
-    """Take-profit extension logic."""
-
-    def test_should_extend_tp_when_close(self, ratchet_mgr, sample_bracket):
-        """Price within 2 * ratchet_step * tick of TP triggers extension."""
-        # tp_price=69.50, proximity = 2*50*0.01 = 1.0
-        # triggers when current_price >= 69.50 - 1.0 = 68.50
-        sample_bracket.current_price = 68.60
-        result = ratchet_mgr._should_extend_tp(sample_bracket)
-        assert result is True
-
-    def test_should_not_extend_tp_when_far(self, ratchet_mgr, sample_bracket):
-        """Price far from TP does NOT trigger extension."""
-        sample_bracket.current_price = 68.20  # far below 68.50 threshold
-        result = ratchet_mgr._should_extend_tp(sample_bracket)
-        assert result is False
-
-    def test_tp_extension_disabled(self, ratchet_mgr, sample_bracket):
-        """extend_tp=False prevents extension regardless of proximity."""
-        sample_bracket.extend_tp = False
-        sample_bracket.current_price = 69.45  # very close to TP
-        result = ratchet_mgr._should_extend_tp(sample_bracket)
-        assert result is False
-
-
 # ---------------------------------------------------------------------------
 # Evaluate integration (dispatch tests)
 # ---------------------------------------------------------------------------
+
 
 class TestEvaluate:
     """Integration tests for the evaluate() dispatch method."""
@@ -224,6 +205,22 @@ class TestEvaluate:
         sample_bracket.current_price = 69.00
         ratchet_mgr.evaluate(sample_bracket)
         assert len(ratchet_mgr._pending_tasks) == 0
+
+    def test_evaluate_skips_diverged(self, ratchet_mgr, sample_bracket):
+        """S3 (GUARDIAN-35): status='diverged' bracket halts all ratchet
+        activity -- we don't trust bracket.side or bracket.sl_price when
+        broker reality disagrees. Naturally filtered by the existing
+        status check in evaluate()."""
+        sample_bracket.status = "diverged"
+        sample_bracket.diverged_reason = "side diverges (LONG tracked, SHORT on broker)"
+        sample_bracket.current_price = 67.00  # well below soft stop
+        sample_bracket.current_bid = 67.00
+        sample_bracket.sl_price = 67.20
+        sample_bracket.breakeven_hit = False
+        ratchet_mgr.evaluate(sample_bracket)
+        # No soft-stop dispatch, no ratchet task
+        assert len(ratchet_mgr._pending_tasks) == 0
+        assert sample_bracket.product_id not in ratchet_mgr._soft_stop_fired
 
     def test_evaluate_skips_no_price(self, ratchet_mgr, sample_bracket):
         """current_price=None -> no action."""
@@ -237,18 +234,6 @@ class TestEvaluate:
         sample_bracket.current_price = 68.55
         sample_bracket.max_favorable_price = 68.55
         sample_bracket.breakeven_hit = False
-        sample_bracket.extend_tp = False  # isolate SL test
-        ratchet_mgr.evaluate(sample_bracket)
-        assert len(ratchet_mgr._pending_tasks) == 0
-
-    def test_evaluate_skips_tp_when_tp_in_flight(self, ratchet_mgr, sample_bracket):
-        """product_id in _tp_in_flight -> no TP action dispatched."""
-        ratchet_mgr._tp_in_flight.add(sample_bracket.product_id)
-        # Price close to TP to trigger extension
-        sample_bracket.current_price = 69.00
-        sample_bracket.max_favorable_price = 69.00
-        sample_bracket.breakeven_hit = True
-        sample_bracket.ratchet_count = 10  # max ratchets reached, no SL action
         ratchet_mgr.evaluate(sample_bracket)
         assert len(ratchet_mgr._pending_tasks) == 0
 
@@ -298,7 +283,6 @@ class TestEvaluate:
         sample_bracket.current_price = 68.50
         sample_bracket.current_bid = 68.40  # bid well above SL
         sample_bracket.current_ask = 68.60
-        sample_bracket.extend_tp = False
 
         ratchet_mgr.evaluate(sample_bracket)
 
@@ -324,193 +308,80 @@ class TestEvaluate:
         ratchet_mgr.evaluate(sample_bracket)
         assert len(ratchet_mgr._pending_tasks) == initial_task_count
 
-    @pytest.mark.asyncio
-    async def test_evaluate_dispatches_ratchet_and_tp_concurrently(
-        self, ratchet_mgr, mock_tracker, sample_bracket
+    def test_evaluate_ratchet_does_not_touch_broker_stop(
+        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
     ):
-        """Ratchet + TP extension dispatch concurrently.
-
-        At ratchet step 2+, broker stop trails (async) alongside TP
-        extension (async). Soft stop always updates synchronously.
+        """Phase 3 (GUARDIAN-32): ratchet updates only sl_price in memory.
+        broker_sl_price, sl_order_id, and broker orders are never touched.
         """
-        # Set up: breakeven already hit, enough MFE for 2 ratchet steps,
-        # and price close to TP to trigger extension.
         sample_bracket.breakeven_hit = True
         sample_bracket.ratchet_count = 0
-        sample_bracket.broker_sl_price = 68.05  # at breakeven
-        # ratchet_step=50, tick=0.01 -> need 50+ ticks MFE
-        # TP proximity = 2*50*0.01 = 1.0 -> within 1.0 of TP (69.50)
+        sample_bracket.broker_sl_price = 67.00  # at disaster level, unchanged
+        sample_bracket.sl_order_id = "disaster-sl"
+        sample_bracket.sl_price = 68.05
+        # ratchet_step=50, tick=0.01 -> 100 ticks MFE -> 2 steps
         sample_bracket.current_price = 69.00
-        sample_bracket.max_favorable_price = 69.00  # 100 ticks MFE -> 2 steps
-        sample_bracket.sl_order_id = "old-sl"
-        sample_bracket.tp_order_id = "old-tp"
+        sample_bracket.max_favorable_price = 69.00
 
         ratchet_mgr.evaluate(sample_bracket)
 
-        # Both broker stop trail and TP extension create async tasks
-        assert len(ratchet_mgr._pending_tasks) == 2
-        assert sample_bracket.product_id in ratchet_mgr._sl_in_flight
-        assert sample_bracket.product_id in ratchet_mgr._tp_in_flight
+        # No async tasks -- everything synchronous in Phase 3
+        assert len(ratchet_mgr._pending_tasks) == 0
+        assert sample_bracket.product_id not in ratchet_mgr._sl_in_flight
+        # Broker orders NEVER touched on ratchet
+        mock_client.cancel_order.assert_not_awaited()
+        mock_client.create_stop_limit_order.assert_not_awaited()
 
-        task_names = {t.get_name() for t in ratchet_mgr._pending_tasks}
-        assert any(name.startswith("tp-") for name in task_names)
-        assert any(name.startswith("sl-") for name in task_names)
-
-        # Soft stop already updated synchronously
+        # Soft stop advanced synchronously
         # count=2 (100 ticks / 50 step), sl = entry + (2*50*0.6*0.01) = 68.60
         assert sample_bracket.ratchet_count == 2
         assert sample_bracket.sl_price == pytest.approx(68.60)
-        # Note: persist is NOT called in _dispatch_ratchet (event loop does it
-        # after evaluate() returns). Async tasks persist after completion.
+        # Broker disaster stop UNCHANGED
+        assert sample_bracket.sl_order_id == "disaster-sl"
+        assert sample_bracket.broker_sl_price == pytest.approx(67.00)
 
-        # Let tasks complete
-        await asyncio.gather(*ratchet_mgr._pending_tasks)
-        await asyncio.sleep(0)
-
-        # Verify async tasks actually updated state:
-        # Broker stop trailed to step 1: 68.00 + (1*50*0.6*0.01) = 68.30
-        assert sample_bracket.broker_sl_price == pytest.approx(68.30)
-        assert sample_bracket.sl_order_id == "new-order-123"
-        # TP was extended
-        assert sample_bracket.tp_order_id == "new-tp-456"
-
-    @pytest.mark.asyncio
-    async def test_evaluate_dispatches_breakeven(self, ratchet_mgr, sample_bracket):
-        """Full flow: price above threshold -> breakeven task created."""
+    def test_evaluate_breakeven_is_synchronous_and_skips_broker(
+        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
+    ):
+        """Phase 3: breakeven updates only sl_price in memory. No async task,
+        no broker stop cancel-replace."""
         sample_bracket.current_price = 68.55
         sample_bracket.max_favorable_price = 68.55
         sample_bracket.breakeven_hit = False
-        sample_bracket.sl_order_id = "old-sl-order"
-        sample_bracket.extend_tp = False  # isolate SL test
+        sample_bracket.sl_order_id = "disaster-sl"
+        sample_bracket.broker_sl_price = 67.00  # disaster level, stays
 
         ratchet_mgr.evaluate(sample_bracket)
-        assert len(ratchet_mgr._pending_tasks) == 1
-        assert sample_bracket.product_id in ratchet_mgr._sl_in_flight
 
-        # Let the async task complete
-        await asyncio.gather(*ratchet_mgr._pending_tasks)
+        # Synchronous -- no async task dispatched
+        assert len(ratchet_mgr._pending_tasks) == 0
+        assert sample_bracket.product_id not in ratchet_mgr._sl_in_flight
+        mock_client.cancel_order.assert_not_awaited()
+        mock_client.create_stop_limit_order.assert_not_awaited()
 
-        # Breakeven should now be hit
+        # Breakeven applied in memory
         assert sample_bracket.breakeven_hit is True
-        # SL price should be at breakeven: 68.05
         assert sample_bracket.sl_price == pytest.approx(68.05)
+        # Broker disaster stop unchanged
+        assert sample_bracket.sl_order_id == "disaster-sl"
+        assert sample_bracket.broker_sl_price == pytest.approx(67.00)
 
 
 # ---------------------------------------------------------------------------
 # Async operations
 # ---------------------------------------------------------------------------
 
-class TestAsyncOperations:
-    """Tests for async order cancel/place/edit operations."""
 
-    @pytest.mark.asyncio
-    async def test_move_to_breakeven_cancel_and_place(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """Happy path: cancel old SL, place new SL at breakeven."""
-        sample_bracket.sl_order_id = "old-sl-123"
-        new_sl = 68.05
-
-        await ratchet_mgr._move_to_breakeven(sample_bracket, new_sl)
-
-        mock_client.cancel_order.assert_awaited_once_with("old-sl-123")
-        mock_client.create_stop_limit_order.assert_awaited_once()
-        call_kwargs = mock_client.create_stop_limit_order.call_args.kwargs
-        assert call_kwargs["product_id"] == "CL-28MAR26-CDE"
-        assert call_kwargs["side"] == "SELL"  # exit side for LONG
-        assert call_kwargs["stop_price"] == str(new_sl)
-
-        assert sample_bracket.sl_order_id == "new-order-123"
-        assert sample_bracket.sl_price == new_sl
-        assert sample_bracket.broker_sl_price == new_sl
-        assert sample_bracket.breakeven_hit is True
-        mock_tracker.persist.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_move_to_breakeven_cancel_fails_aborts(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """Cancel failure -> keep current SL, do not place new order."""
-        sample_bracket.sl_order_id = "old-sl-123"
-        sample_bracket.sl_price = 67.20
-        mock_client.cancel_order = AsyncMock(
-            side_effect=CoinbaseAPIError(500, "server error")
-        )
-
-        await ratchet_mgr._move_to_breakeven(sample_bracket, 68.05)
-
-        # Cancel was attempted
-        mock_client.cancel_order.assert_awaited_once()
-        # Place was NOT called (cancel failed)
-        mock_client.create_stop_limit_order.assert_not_awaited()
-        # Original SL preserved
-        assert sample_bracket.sl_order_id == "old-sl-123"
-        assert sample_bracket.sl_price == 67.20
-        assert sample_bracket.breakeven_hit is False
-
-    @pytest.mark.asyncio
-    async def test_trail_broker_stop_happy_path(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """Cancel old broker stop and place new one at trailing level."""
-        sample_bracket.sl_order_id = "old-broker-sl"
-        sample_bracket.broker_sl_price = 68.05
-        new_broker_sl = 68.30
-
-        await ratchet_mgr._trail_broker_stop(sample_bracket, new_broker_sl)
-
-        mock_client.cancel_order.assert_awaited_once_with("old-broker-sl")
-        mock_client.create_stop_limit_order.assert_awaited_once()
-        call_kwargs = mock_client.create_stop_limit_order.call_args.kwargs
-        assert call_kwargs["stop_price"] == str(new_broker_sl)
-        assert sample_bracket.sl_order_id == "new-order-123"
-        assert sample_bracket.broker_sl_price == pytest.approx(68.30)
-        mock_tracker.persist.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_trail_broker_stop_cancel_fails_keeps_current(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """Cancel failure keeps broker stop at current level."""
-        sample_bracket.sl_order_id = "old-broker-sl"
-        sample_bracket.broker_sl_price = 68.05
-        mock_client.cancel_order = AsyncMock(
-            side_effect=CoinbaseAPIError(500, "server error")
-        )
-
-        await ratchet_mgr._trail_broker_stop(sample_bracket, 68.30)
-
-        mock_client.cancel_order.assert_awaited_once()
-        mock_client.create_stop_limit_order.assert_not_awaited()
-        assert sample_bracket.sl_order_id == "old-broker-sl"
-        assert sample_bracket.broker_sl_price == pytest.approx(68.05)
-
-    @pytest.mark.asyncio
-    async def test_extend_take_profit_cancel_replace(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """TP extension cancels old TP and places new limit order."""
-        sample_bracket.tp_order_id = "old-tp-789"
-        mock_client.create_limit_order = AsyncMock(return_value="new-tp-456")
-        new_tp = 70.00
-
-        await ratchet_mgr._extend_take_profit(sample_bracket, new_tp)
-
-        mock_client.cancel_order.assert_awaited_once_with("old-tp-789")
-        mock_client.create_limit_order.assert_awaited_once_with(
-            product_id=sample_bracket.product_id,
-            side="SELL",
-            size=str(sample_bracket.quantity),
-            price=str(new_tp),
-        )
-        assert sample_bracket.tp_order_id == "new-tp-456"
-        assert sample_bracket.tp_price == new_tp
-        mock_tracker.persist.assert_called()
+# Phase 3 (GUARDIAN-32): removed _move_to_breakeven and _trail_broker_stop
+# async operations. Breakeven and ratchet now update sl_price in memory only;
+# the broker disaster stop is placed once at adoption and never cancel-replaced.
+# See TestBrokerStopFreeze below for the replacement coverage.
 
 
 # ---------------------------------------------------------------------------
 # Task lifecycle
 # ---------------------------------------------------------------------------
+
 
 class TestTaskLifecycle:
     """Task done callback and in-flight cleanup."""
@@ -524,9 +395,7 @@ class TestTaskLifecycle:
         async def noop():
             pass
 
-        task = asyncio.create_task(
-            noop(), name=f"sl-breakeven-{product_id}"
-        )
+        task = asyncio.create_task(noop(), name=f"sl-breakeven-{product_id}")
         ratchet_mgr._pending_tasks.add(task)
         task.add_done_callback(ratchet_mgr._task_done)
 
@@ -536,76 +405,64 @@ class TestTaskLifecycle:
         assert product_id not in ratchet_mgr._sl_in_flight
         assert task not in ratchet_mgr._pending_tasks
 
-    @pytest.mark.asyncio
-    async def test_task_done_clears_tp_in_flight(self, ratchet_mgr, sample_bracket):
-        """TP task completion clears product_id from _tp_in_flight."""
-        product_id = sample_bracket.product_id
-        ratchet_mgr._tp_in_flight.add(product_id)
-
-        async def noop():
-            pass
-
-        task = asyncio.create_task(
-            noop(), name=f"tp-extend-{product_id}"
-        )
-        ratchet_mgr._pending_tasks.add(task)
-        task.add_done_callback(ratchet_mgr._task_done)
-
-        await task
-        await asyncio.sleep(0)
-
-        assert product_id not in ratchet_mgr._tp_in_flight
-        assert task not in ratchet_mgr._pending_tasks
-
 
 # ---------------------------------------------------------------------------
 # Broker stop freeze + soft stop defense-in-depth tests
 # ---------------------------------------------------------------------------
 
+
 class TestBrokerStopFreeze:
     """Tests for the broker stop freeze and soft stop position-check safety."""
 
-    def test_ratchet_step_1_no_broker_trail(
+    def test_ratchet_step_1_does_not_touch_broker_stop(
         self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
     ):
-        """Ratchet step 1 updates soft stop only -- broker stop stays at
-        breakeven. Broker trail only starts at step 2+."""
+        """Phase 3: ratchet step 1 (and all subsequent steps) update sl_price
+        in memory only. broker_sl_price / sl_order_id are never touched."""
         sample_bracket.breakeven_hit = True
-        sample_bracket.sl_order_id = "broker-sl-at-breakeven"
-        sample_bracket.broker_sl_price = 68.05
+        sample_bracket.sl_order_id = "disaster-sl"
+        sample_bracket.broker_sl_price = 67.00  # disaster level
         sample_bracket.sl_price = 68.05
         sample_bracket.ratchet_count = 0
-        # 60 ticks MFE -> 1 ratchet step (need 50+ for step 1)
+        # 60 ticks MFE -> 1 ratchet step
         sample_bracket.current_price = 68.60
         sample_bracket.max_favorable_price = 68.60
-        sample_bracket.extend_tp = False
 
         ratchet_mgr.evaluate(sample_bracket)
 
-        # Broker orders NOT touched (step 1 stays at breakeven)
         mock_client.cancel_order.assert_not_awaited()
         mock_client.create_stop_limit_order.assert_not_awaited()
-        assert sample_bracket.sl_order_id == "broker-sl-at-breakeven"
-        # Soft stop advanced to ratchet 1 level
-        # 1 * 50 * 0.6 * 0.01 = 0.30, entry 68.00 + 0.30 = 68.30
+        assert sample_bracket.sl_order_id == "disaster-sl"
+        # Soft stop advanced
         assert sample_bracket.sl_price == pytest.approx(68.30)
         assert sample_bracket.ratchet_count == 1
-        assert sample_bracket.broker_sl_price == pytest.approx(68.05)
+        # Broker disaster stop UNCHANGED
+        assert sample_bracket.broker_sl_price == pytest.approx(67.00)
 
-    @pytest.mark.asyncio
-    async def test_breakeven_sets_broker_sl_price(
+    def test_breakeven_leaves_broker_sl_price_static(
         self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
     ):
-        """After breakeven, bracket.broker_sl_price equals the breakeven price."""
-        sample_bracket.sl_order_id = "old-sl"
-        assert sample_bracket.broker_sl_price is None
+        """Phase 3: breakeven updates only the in-memory soft stop. The
+        broker disaster stop price stays at whatever was set at adoption."""
+        sample_bracket.sl_order_id = "disaster-sl"
+        sample_bracket.broker_sl_price = 67.00  # at disaster level
+        sample_bracket.sl_price = 67.20
+        sample_bracket.breakeven_hit = False
+        # 55 ticks favorable move -> past breakeven_threshold of 50
+        sample_bracket.current_price = 68.55
+        sample_bracket.max_favorable_price = 68.55
 
-        be_price = ratchet_mgr._breakeven_price(sample_bracket)
-        await ratchet_mgr._move_to_breakeven(sample_bracket, be_price)
+        ratchet_mgr.evaluate(sample_bracket)
 
-        assert sample_bracket.broker_sl_price == pytest.approx(68.05)
-        assert sample_bracket.sl_price == pytest.approx(68.05)
+        # Broker orders NOT touched
+        mock_client.cancel_order.assert_not_awaited()
+        mock_client.create_stop_limit_order.assert_not_awaited()
+        # Soft stop moved to breakeven synchronously
         assert sample_bracket.breakeven_hit is True
+        assert sample_bracket.sl_price == pytest.approx(68.05)
+        # Broker disaster stop UNCHANGED
+        assert sample_bracket.broker_sl_price == pytest.approx(67.00)
+        assert sample_bracket.sl_order_id == "disaster-sl"
 
     @pytest.mark.asyncio
     async def test_soft_stop_skips_market_order_when_position_gone(
@@ -633,11 +490,13 @@ class TestBrokerStopFreeze:
     ):
         """When get_position returns a valid position, soft stop proceeds
         normally with market order submission."""
-        mock_client.get_position = AsyncMock(return_value={
-            "product_id": "CL-28MAR26-CDE",
-            "side": "LONG",
-            "number_of_contracts": "1",
-        })
+        mock_client.get_position = AsyncMock(
+            return_value={
+                "product_id": "CL-28MAR26-CDE",
+                "side": "LONG",
+                "number_of_contracts": "1",
+            }
+        )
         sample_bracket.sl_order_id = "old-sl"
         sample_bracket.tp_order_id = "old-tp"
 
@@ -653,46 +512,40 @@ class TestBrokerStopFreeze:
         assert call_kwargs["size"] == "1"
         mock_tracker.persist.assert_called()
 
-    @pytest.mark.asyncio
-    async def test_ratchet_step_2_trails_broker_stop(
+    def test_broker_disaster_stop_static_across_many_ratchets(
         self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
     ):
-        """At ratchet step 2+, broker stop trails to step N-1 level.
-
-        Soft stop updates synchronously to step 2 (68.60).
-        Broker stop dispatches async move from breakeven (68.05) to
-        step 1 level (68.30). This maintains a 1-step gap.
-        """
+        """Phase 3 success gate: disaster stop position-distance remains
+        constant through 10 simulated ratchet steps. sl_order_id and
+        broker_sl_price never change after initial adoption."""
         sample_bracket.breakeven_hit = True
         sample_bracket.ratchet_count = 0
-        sample_bracket.sl_order_id = "broker-sl-at-breakeven"
-        sample_bracket.broker_sl_price = 68.05
+        sample_bracket.sl_order_id = "disaster-sl"
+        sample_bracket.broker_sl_price = 67.00  # disaster level at adoption
         sample_bracket.sl_price = 68.05
-        # 100 ticks MFE -> 2 ratchet steps expected
-        sample_bracket.current_price = 69.00
-        sample_bracket.max_favorable_price = 69.00
-        sample_bracket.extend_tp = False
 
-        ratchet_mgr.evaluate(sample_bracket)
+        initial_sl_order_id = sample_bracket.sl_order_id
+        initial_broker_price = sample_bracket.broker_sl_price
 
-        # Soft stop updated synchronously
-        assert sample_bracket.ratchet_count == 2
-        assert sample_bracket.sl_price == pytest.approx(68.60)
-        # Broker stop trail dispatched as async task
-        assert len(ratchet_mgr._pending_tasks) == 1
-        assert sample_bracket.product_id in ratchet_mgr._sl_in_flight
-        task_names = {t.get_name() for t in ratchet_mgr._pending_tasks}
-        assert any("sl-ratchet" in name for name in task_names)
+        # Simulate 10 ratchets of 50-tick favorable moves each
+        for step in range(1, 11):
+            move_dollars = step * 50 * 0.01  # 50 ticks * tick_size * step
+            sample_bracket.current_price = 68.00 + move_dollars
+            sample_bracket.max_favorable_price = sample_bracket.current_price
+            ratchet_mgr.evaluate(sample_bracket)
 
-        # Let async task complete
-        await asyncio.gather(*ratchet_mgr._pending_tasks)
-        await asyncio.sleep(0)
-
-        # Broker stop moved to step 1 level: 68.00 + (1*50*0.6*0.01) = 68.30
-        assert sample_bracket.broker_sl_price == pytest.approx(68.30)
-        mock_client.cancel_order.assert_awaited_once_with("broker-sl-at-breakeven")
-        mock_client.create_stop_limit_order.assert_awaited_once()
-        mock_tracker.persist.assert_called()
+        # Broker orders never touched across the 10 steps
+        mock_client.cancel_order.assert_not_awaited()
+        mock_client.create_stop_limit_order.assert_not_awaited()
+        # sl_order_id and broker_sl_price unchanged
+        assert sample_bracket.sl_order_id == initial_sl_order_id
+        assert sample_bracket.broker_sl_price == pytest.approx(initial_broker_price)
+        # Soft stop advanced through the ratchet steps
+        assert sample_bracket.ratchet_count == 10
+        # count=10, sl = entry + (10*50*0.6*0.01) = 68.00 + 3.00 = 71.00 (capped
+        # by max_favorable_price of 68.00 + 0.50 = 68.50, so effectively
+        # limited by actual favorable movement)
+        assert sample_bracket.sl_price > initial_broker_price
 
     @pytest.mark.asyncio
     async def test_soft_stop_proceeds_when_position_check_fails(
@@ -701,9 +554,7 @@ class TestBrokerStopFreeze:
         """When get_position raises an exception, soft stop proceeds with
         market order as a fail-safe (better to risk a duplicate than leave
         position unprotected)."""
-        mock_client.get_position = AsyncMock(
-            side_effect=Exception("network timeout")
-        )
+        mock_client.get_position = AsyncMock(side_effect=Exception("network timeout"))
         sample_bracket.sl_order_id = "old-sl"
         sample_bracket.tp_order_id = "old-tp"
 
@@ -795,107 +646,144 @@ class TestBrokerStopFreeze:
 
 
 # ---------------------------------------------------------------------------
+# Soft stop / sl_in_flight coordination (health check race prevention)
+# ---------------------------------------------------------------------------
+
+
+class TestSoftStopInFlight:
+    """Verify soft stop adds product_id to sl_in_flight to prevent the
+    health check from racing to re-place the broker SL on a closing position."""
+
+    @pytest.mark.asyncio
+    async def test_soft_stop_adds_to_sl_in_flight(self, ratchet_mgr, sample_bracket):
+        """Soft stop dispatch adds product_id to _sl_in_flight."""
+        sample_bracket.sl_price = 68.30
+        sample_bracket.current_price = 68.25
+        sample_bracket.current_bid = 68.25
+        sample_bracket.sl_order_id = "old-sl"
+        sample_bracket.tp_order_id = "old-tp"
+
+        ratchet_mgr.evaluate(sample_bracket)
+
+        assert sample_bracket.product_id in ratchet_mgr._sl_in_flight
+
+    @pytest.mark.asyncio
+    async def test_soft_stop_keeps_sl_in_flight_after_task_done(
+        self, ratchet_mgr, mock_client, sample_bracket
+    ):
+        """After soft stop task completes, product_id stays in _sl_in_flight
+        (not cleared by _task_done) to block health check until bracket removal."""
+        sample_bracket.sl_price = 68.30
+        sample_bracket.current_price = 68.25
+        sample_bracket.current_bid = 68.25
+        sample_bracket.sl_order_id = "old-sl"
+        sample_bracket.tp_order_id = "old-tp"
+
+        ratchet_mgr.evaluate(sample_bracket)
+        await asyncio.gather(*ratchet_mgr._pending_tasks, return_exceptions=True)
+        await asyncio.sleep(0)
+
+        # sl_in_flight NOT cleared because soft stop fired
+        assert sample_bracket.product_id in ratchet_mgr._sl_in_flight
+        assert sample_bracket.product_id in ratchet_mgr._soft_stop_fired
+
+    @pytest.mark.asyncio
+    async def test_soft_stop_failure_clears_sl_in_flight(
+        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
+    ):
+        """When soft stop market order fails, _sl_in_flight is cleared
+        to allow retry on next evaluate cycle."""
+        mock_client.create_market_order = AsyncMock(
+            side_effect=CoinbaseAPIError(500, "server error")
+        )
+        sample_bracket.sl_order_id = "old-sl"
+        sample_bracket.tp_order_id = "old-tp"
+
+        # Simulate what _dispatch_soft_stop does
+        ratchet_mgr._soft_stop_fired.add(sample_bracket.product_id)
+        ratchet_mgr._sl_in_flight.add(sample_bracket.product_id)
+
+        await ratchet_mgr._execute_soft_stop(sample_bracket)
+
+        assert sample_bracket.product_id not in ratchet_mgr._sl_in_flight
+        assert sample_bracket.product_id not in ratchet_mgr._soft_stop_fired
+
+
+# ---------------------------------------------------------------------------
+# Soft stop trade journal attribution
+# ---------------------------------------------------------------------------
+
+
+class TestSoftStopJournalAttribution:
+    """S2 (GUARDIAN-35): soft stop no longer pre-populates close_reason /
+    realized_pnl. Instead it parks the bracket in soft_stop_pending=True
+    with soft_stop_order_id set, and position_detector attributes the
+    journal only after get_position() confirms flat. Motivation: the
+    04-22 SLR incident wrote realized_pnl=-115.99 against a phantom LONG
+    because market-order submit was treated as proof-of-close."""
+
+    @pytest.mark.asyncio
+    async def test_soft_stop_sets_pending_flag_not_close_reason(
+        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
+    ):
+        """Successful soft stop sets soft_stop_pending + order_id but leaves
+        close_reason and realized_pnl untouched (position_detector fills
+        those in on verified flat)."""
+        sample_bracket.sl_order_id = "old-sl"
+        sample_bracket.tp_order_id = "old-tp"
+        sample_bracket.entry_price = 68.00
+        sample_bracket.current_bid = 67.70
+        sample_bracket.current_ask = 67.80
+        sample_bracket.current_price = 67.75
+        mock_client.create_market_order = AsyncMock(return_value="market-order-001")
+
+        ratchet_mgr._soft_stop_fired.add(sample_bracket.product_id)
+        await ratchet_mgr._execute_soft_stop(sample_bracket)
+
+        # close_reason and realized_pnl deferred until verified flat
+        assert sample_bracket.close_reason is None
+        assert sample_bracket.realized_pnl is None
+        # Pending state captures the submit so the health-check cycle can
+        # resolve it.
+        assert sample_bracket.soft_stop_pending is True
+        assert sample_bracket.soft_stop_order_id == "market-order-001"
+
+    @pytest.mark.asyncio
+    async def test_soft_stop_failure_does_not_set_pending(
+        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
+    ):
+        """Failed soft stop leaves the bracket clean (no pending flag, no
+        close_reason, no realized_pnl) so the next evaluate() cycle retries."""
+        mock_client.create_market_order = AsyncMock(side_effect=CoinbaseAPIError(500, "error"))
+        sample_bracket.sl_order_id = "old-sl"
+        sample_bracket.tp_order_id = "old-tp"
+
+        ratchet_mgr._soft_stop_fired.add(sample_bracket.product_id)
+        ratchet_mgr._sl_in_flight.add(sample_bracket.product_id)
+        await ratchet_mgr._execute_soft_stop(sample_bracket)
+
+        assert sample_bracket.close_reason is None
+        assert sample_bracket.realized_pnl is None
+        assert sample_bracket.soft_stop_pending is False
+        assert sample_bracket.soft_stop_order_id is None
+
+
+# ---------------------------------------------------------------------------
 # Position verification on cancel-replace (CRITICAL-2)
 # ---------------------------------------------------------------------------
 
-class TestPositionVerificationOnCancel:
-    """After _cancel_order_safe returns True (which covers both 'cancelled'
-    and 'already filled'), verify the position still exists before placing
-    a new order. Prevents orphaned orders on flat positions."""
 
-    @pytest.mark.asyncio
-    async def test_trail_broker_stop_aborts_when_position_gone(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """If SL was filled (not cancelled), get_position returns None.
-        _trail_broker_stop should abort without placing a new stop order."""
-        sample_bracket.sl_order_id = "filled-sl-order"
-        sample_bracket.broker_sl_price = 68.05
-        mock_client.get_position = AsyncMock(return_value=None)
-
-        await ratchet_mgr._trail_broker_stop(sample_bracket, 68.30)
-
-        # Cancel was called
-        mock_client.cancel_order.assert_awaited_once_with("filled-sl-order")
-        # Position check returned None -> no new stop placed
-        mock_client.create_stop_limit_order.assert_not_awaited()
-        # sl_order_id cleared
-        assert sample_bracket.sl_order_id is None
-        mock_tracker.persist.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_trail_broker_stop_proceeds_when_position_exists(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """Happy path: position still exists after cancel, new stop placed."""
-        sample_bracket.sl_order_id = "old-sl-order"
-        sample_bracket.broker_sl_price = 68.05
-        mock_client.get_position = AsyncMock(return_value={
-            "product_id": "CL-28MAR26-CDE",
-        })
-
-        await ratchet_mgr._trail_broker_stop(sample_bracket, 68.30)
-
-        mock_client.cancel_order.assert_awaited_once()
-        mock_client.get_position.assert_awaited_once_with("CL-28MAR26-CDE")
-        mock_client.create_stop_limit_order.assert_awaited_once()
-        assert sample_bracket.broker_sl_price == pytest.approx(68.30)
-
-    @pytest.mark.asyncio
-    async def test_trail_broker_stop_proceeds_on_position_check_failure(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """If get_position raises, proceed as fail-safe (better to have a
-        stop than leave position unprotected during a network blip)."""
-        sample_bracket.sl_order_id = "old-sl-order"
-        mock_client.get_position = AsyncMock(
-            side_effect=Exception("network timeout")
-        )
-
-        await ratchet_mgr._trail_broker_stop(sample_bracket, 68.30)
-
-        # Proceeds with placement despite position check failure
-        mock_client.create_stop_limit_order.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_breakeven_aborts_when_position_gone(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """If SL was filled during breakeven move, get_position returns None.
-        _move_to_breakeven should abort without placing new stop."""
-        sample_bracket.sl_order_id = "filled-sl-order"
-        mock_client.get_position = AsyncMock(return_value=None)
-
-        await ratchet_mgr._move_to_breakeven(sample_bracket, 68.05)
-
-        mock_client.cancel_order.assert_awaited_once_with("filled-sl-order")
-        mock_client.create_stop_limit_order.assert_not_awaited()
-        assert sample_bracket.sl_order_id is None
-        assert sample_bracket.breakeven_hit is False
-        mock_tracker.persist.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_breakeven_proceeds_when_position_exists(
-        self, ratchet_mgr, mock_client, mock_tracker, sample_bracket
-    ):
-        """Happy path: position still exists after cancel, breakeven placed."""
-        sample_bracket.sl_order_id = "old-sl-order"
-        mock_client.get_position = AsyncMock(return_value={
-            "product_id": "CL-28MAR26-CDE",
-        })
-
-        await ratchet_mgr._move_to_breakeven(sample_bracket, 68.05)
-
-        mock_client.cancel_order.assert_awaited_once()
-        mock_client.get_position.assert_awaited_once_with("CL-28MAR26-CDE")
-        mock_client.create_stop_limit_order.assert_awaited_once()
-        assert sample_bracket.breakeven_hit is True
-        assert sample_bracket.broker_sl_price == pytest.approx(68.05)
+# Phase 3 (GUARDIAN-32): removed TestPositionVerificationOnCancel. Those
+# tests exercised _trail_broker_stop / _move_to_breakeven cancel-replace
+# paths that no longer exist. The soft-stop market-order path in
+# _execute_soft_stop still verifies position existence before firing; that
+# coverage lives in TestBrokerStopFreeze.
 
 
 # ---------------------------------------------------------------------------
 # End-to-end race condition scenario
 # ---------------------------------------------------------------------------
+
 
 class TestRaceConditionScenario:
     """Integration test: price drops to soft stop level while broker stop
@@ -959,11 +847,13 @@ class TestRaceConditionScenario:
         sample_bracket.max_favorable_price = 69.00
 
         # Position still exists (broker stop hasn't filled yet)
-        mock_client.get_position = AsyncMock(return_value={
-            "product_id": "CL-28MAR26-CDE",
-            "side": "LONG",
-            "number_of_contracts": "1",
-        })
+        mock_client.get_position = AsyncMock(
+            return_value={
+                "product_id": "CL-28MAR26-CDE",
+                "side": "LONG",
+                "number_of_contracts": "1",
+            }
+        )
 
         ratchet_mgr.evaluate(sample_bracket)
         await asyncio.gather(*ratchet_mgr._pending_tasks, return_exceptions=True)

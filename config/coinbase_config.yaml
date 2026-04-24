@@ -8,9 +8,20 @@ monitoring:
 
 persistence:
   state_file: "./coinbase_state.json"
-  trade_journal: "./coinbase_journal.json"
+  trade_journal: "./coinbase_journal.jsonl"
   health_file: "./coinbase_health.json"
 
 logging:
   level: "INFO"
   log_dir: "./logs"
+
+tick_logger:
+  enabled: true
+  channels: ["ticker"]
+  # Pinned for continuous capture across position-idle windows -- feeds
+  # Phase 7 velocity calibration with low-vol baseline data that a
+  # position-derived subscription would miss.
+  product_ids:
+    - GOL-27MAY26-CDE
+    - SLR-28APR26-CDE
+    - BIP-20DEC30-CDE

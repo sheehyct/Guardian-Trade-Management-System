@@ -6,6 +6,7 @@ Manages position lifecycle: subscribe on new fill, unsubscribe on close.
 """
 
 import logging
+from datetime import datetime
 
 from guardian.exit_manager import ExitBracket
 from guardian.price_source import PriceSource, PriceUpdate

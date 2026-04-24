@@ -1,7 +1,6 @@
 """Shared fixtures for Coinbase GUARDIAN tests."""
 
 import pytest
-from pathlib import Path
 
 from guardian.coinbase.config import (
     CoinbaseApiConfig,
@@ -20,8 +19,6 @@ def ratchet_params() -> RatchetParams:
         sl_trail_ratio=0.6,
         breakeven_threshold=50,
         breakeven_buffer=5,
-        extend_tp=True,
-        tp_extension_ratio=0.5,
         max_ratchets=10,
     )
 
@@ -55,7 +52,7 @@ def coinbase_config(tmp_path, coinbase_api_config, cl_instrument) -> CoinbaseGua
         api=coinbase_api_config,
         dry_run=True,
         state_file=tmp_path / "test_state.json",
-        trade_journal_path=tmp_path / "test_journal.json",
+        trade_journal_path=tmp_path / "test_journal.jsonl",
         log_dir=tmp_path / "logs",
         health_file=tmp_path / "test_health.json",
         instruments={"CL": cl_instrument},
@@ -77,8 +74,6 @@ def sample_bracket() -> RatchetBracket:
         sl_trail_ratio=0.6,
         breakeven_threshold=50,
         breakeven_buffer=5,
-        extend_tp=True,
-        tp_extension_ratio=0.5,
         max_ratchets=10,
         tick_size=0.01,
         tick_value=1.00,
@@ -104,8 +99,6 @@ def short_bracket() -> RatchetBracket:
         sl_trail_ratio=0.6,
         breakeven_threshold=50,
         breakeven_buffer=5,
-        extend_tp=True,
-        tp_extension_ratio=0.5,
         max_ratchets=10,
         tick_size=0.01,
         tick_value=1.00,

@@ -3,7 +3,6 @@
 import csv
 import json
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
@@ -40,7 +39,7 @@ def _make_trade(
 
 class TestRecordTrade:
     def test_record_and_retrieve(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         logger = TradeLogger(journal)
         trade = _make_trade()
 
@@ -51,7 +50,7 @@ class TestRecordTrade:
         assert logger._trades[0].pnl_dollars == 100.0
 
     def test_record_multiple_trades(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         logger = TradeLogger(journal)
 
         logger.record_trade(_make_trade(symbol="AAPL260220C00200000", pnl_dollars=50.0))
@@ -62,7 +61,7 @@ class TestRecordTrade:
 
 class TestSummaryStats:
     def test_empty_returns_empty_dict(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         logger = TradeLogger(journal)
 
         stats = logger.get_summary_stats()
@@ -70,7 +69,7 @@ class TestSummaryStats:
         assert stats == {}
 
     def test_stats_with_wins_and_losses(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         logger = TradeLogger(journal)
 
         logger.record_trade(
@@ -99,7 +98,7 @@ class TestSummaryStats:
 
 class TestExportCSV:
     def test_export_tradesviz_csv(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         logger = TradeLogger(journal)
 
         logger.record_trade(_make_trade())
@@ -150,7 +149,7 @@ class TestExportCSV:
 
 class TestPersistence:
     def test_save_and_reload(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
 
         # First logger: record trades
         logger1 = TradeLogger(journal)
@@ -167,7 +166,7 @@ class TestPersistence:
         assert logger2._trades[0].entry_time == datetime(2026, 2, 22, 14, 30, 0)
 
     def test_corrupt_file_handled_gracefully(self, tmp_path):
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         journal.write_text("NOT VALID JSON {{{{")
 
         # Should not raise, should start with empty list
@@ -176,7 +175,7 @@ class TestPersistence:
         assert len(logger._trades) == 0
 
     def test_missing_file_handled_gracefully(self, tmp_path):
-        journal = tmp_path / "nonexistent" / "journal.json"
+        journal = tmp_path / "nonexistent" / "journal.jsonl"
 
         logger = TradeLogger(journal)
 
@@ -184,7 +183,7 @@ class TestPersistence:
 
     def test_load_old_journal_without_scorecard_fields(self, tmp_path):
         """Journals from before V3 (no profile_key/vix fields) should load."""
-        journal = tmp_path / "journal.json"
+        journal = tmp_path / "journal.jsonl"
         old_record = {
             "symbol": "SPY260220C00600000",
             "entry_time": "2026-02-22T14:30:00",
@@ -204,7 +203,7 @@ class TestPersistence:
             "mfe_pct": None,
             "mae_pct": None,
         }
-        journal.write_text(json.dumps([old_record]))
+        journal.write_text(json.dumps(old_record) + "\n")
 
         logger = TradeLogger(journal)
         assert len(logger._trades) == 1
@@ -301,7 +300,10 @@ class TestBuildCompletedTrade:
     def test_mfe_mae_carried_from_bracket(self):
         """MFE/MAE fields from PriceMonitor are preserved."""
         bracket = self._make_bracket(
-            mfe_price=7.00, mae_price=3.50, mfe_pct=0.40, mae_pct=-0.30,
+            mfe_price=7.00,
+            mae_price=3.50,
+            mfe_pct=0.40,
+            mae_pct=-0.30,
         )
         event = {"id": 100001, "avg_fill_price": 6.00}
 
@@ -315,7 +317,10 @@ class TestBuildCompletedTrade:
     def test_no_mfe_mae_when_not_tracked(self):
         """Brackets without PriceMonitor data have None MFE/MAE."""
         bracket = self._make_bracket(
-            mfe_price=None, mae_price=None, mfe_pct=None, mae_pct=None,
+            mfe_price=None,
+            mae_price=None,
+            mfe_pct=None,
+            mae_pct=None,
         )
         event = {"id": 100001, "avg_fill_price": 6.00}
 
@@ -334,7 +339,7 @@ class TestBuildCompletedTrade:
         }
         trade = build_completed_trade(bracket, event)
 
-        journal_path = tmp_path / "journal.json"
+        journal_path = tmp_path / "journal.jsonl"
         logger1 = TradeLogger(journal_path)
         logger1.record_trade(trade)
 

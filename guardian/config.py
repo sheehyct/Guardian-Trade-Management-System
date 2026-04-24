@@ -8,6 +8,7 @@ Uses pydantic-settings for automatic env var loading with TRADIER_ prefix.
 """
 
 import logging
+import os
 from pathlib import Path
 
 import yaml
@@ -92,6 +93,7 @@ class ExitRules(BaseModel):
 
 class VixConfig(BaseModel):
     """VIX regime monitoring configuration."""
+
     enabled: bool = True
     poll_interval_seconds: int = 300
     low_max: float = 15.0
@@ -102,6 +104,7 @@ class VixConfig(BaseModel):
 
 class PriceMonitorConfig(BaseModel):
     """Price monitoring configuration for MFE/MAE tracking."""
+
     enabled: bool = True
     backend: str = "rest"  # "rest" or "websocket"
     poll_interval_seconds: float = 5.0
@@ -121,6 +124,22 @@ class PriceMonitorConfig(BaseModel):
         return v
 
 
+class AtlasBridgeConfig(BaseModel):
+    """ATLAS signal bridge configuration for A/B exit comparison."""
+
+    enabled: bool = False
+    executions_path: str = ""
+    poll_interval_seconds: float = 30.0
+    mirrored_signals_path: Path = Path("./mirrored_signals.json")
+
+    @field_validator("poll_interval_seconds")
+    @classmethod
+    def poll_interval_positive(cls, v: float) -> float:
+        if v <= 0:
+            raise ValueError("poll_interval_seconds must be positive")
+        return v
+
+
 class GuardianConfig(BaseModel):
     """Top-level GUARDIAN configuration."""
 
@@ -128,9 +147,10 @@ class GuardianConfig(BaseModel):
     exit_rules: ExitRules = Field(default_factory=ExitRules)
     vix: VixConfig = Field(default_factory=VixConfig)
     price_monitor: PriceMonitorConfig = Field(default_factory=PriceMonitorConfig)
+    atlas_bridge: AtlasBridgeConfig = Field(default_factory=AtlasBridgeConfig)
     log_dir: Path = Path("./logs")
     state_file: Path = Path("./guardian_state.json")
-    trade_journal_path: Path = Path("./trade_journal.json")
+    trade_journal_path: Path = Path("./trade_journal.jsonl")
     dry_run: bool = False
 
 
@@ -175,6 +195,13 @@ def load_config(
     pm_data = yaml_data.get("price_monitor", {})
     price_monitor = PriceMonitorConfig(**{k: v for k, v in pm_data.items() if v is not None})
 
+    # Build atlas bridge config from YAML, with env var override for path
+    ab_data = yaml_data.get("atlas_bridge", {})
+    atlas_executions_env = os.environ.get("ATLAS_EXECUTIONS_PATH")
+    if atlas_executions_env:
+        ab_data["executions_path"] = atlas_executions_env
+    atlas_bridge = AtlasBridgeConfig(**{k: v for k, v in ab_data.items() if v is not None})
+
     # Build persistence paths from YAML
     persistence = yaml_data.get("persistence", {})
     log_config = yaml_data.get("logging", {})
@@ -188,9 +215,10 @@ def load_config(
         tradier=tradier,
         exit_rules=exit_rules,
         price_monitor=price_monitor,
+        atlas_bridge=atlas_bridge,
         log_dir=Path(log_config.get("log_dir", "./logs")),
         state_file=Path(persistence.get("state_file", "./guardian_state.json")),
-        trade_journal_path=Path(persistence.get("trade_journal", "./trade_journal.json")),
+        trade_journal_path=Path(persistence.get("trade_journal", "./trade_journal.jsonl")),
         dry_run=dry_run,
     )
 

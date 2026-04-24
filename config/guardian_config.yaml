@@ -18,7 +18,7 @@ logging:
 
 persistence:
   state_file: "./guardian_state.json"
-  trade_journal: "./trade_journal.json"
+  trade_journal: "./trade_journal.jsonl"
 
 # VIX regime monitoring
 vix:
@@ -30,3 +30,10 @@ price_monitor:
   enabled: true
   backend: "rest"
   poll_interval_seconds: 5.0
+
+# ATLAS signal bridge for A/B exit comparison
+atlas_bridge:
+  enabled: true
+  executions_path: ""
+  poll_interval_seconds: 30.0
+  mirrored_signals_path: "./mirrored_signals.json"

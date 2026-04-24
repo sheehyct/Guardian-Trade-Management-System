@@ -12,9 +12,20 @@
 # sl_trail_ratio: fraction of favorable move to protect (0.0-1.0)
 # breakeven_threshold: ticks to move SL to breakeven
 # breakeven_buffer: ticks above/below entry for breakeven SL (noise protection)
-# extend_tp: whether to extend TP as price approaches
-# tp_extension_ratio: how much to extend TP (fraction of remaining distance)
 # max_ratchets: cap on SL adjustments
+# sl_slippage_ticks: limit offset between disaster stop trigger and its limit price
+# disaster_stop_multiplier: Phase 3 (GUARDIAN-32). Broker disaster stop sits at
+#   entry +/- default_sl_ticks * this. Placed once at adoption; never trailed.
+#   Soft stop ratchets independently in memory and fires as a client-side
+#   market order. Default 1.5 keeps the disaster stop outside stop-hunt
+#   territory. Must be >= 1.0 (never tighter than the soft stop).
+# tp_ladder: optional scale-out ladder [{ticks, qty_pct}, ...] (qty_pct sums to 1.0)
+#            when absent, a single static TP is placed at entry +/- default_tp_ticks
+# regime.atr_pct_thresholds: optional per-instrument [low_max%, med_max%] for
+#   the Phase 1.6 regime tagger. When absent the module defaults (0.5, 1.5)
+#   apply. Lower-volatility metals (GOL, SLR) need tighter thresholds to
+#   surface med/high regimes; their p99 5-min bar range sits just under 0.5%
+#   of price so the default thresholds leave the tagger stuck at `low`.
 
 instruments:
   # NOL (Nano Crude Oil) removed -- not managed by GUARDIAN currently.
@@ -30,8 +41,6 @@ instruments:
   #     sl_trail_ratio: 0.6
   #     breakeven_threshold: 50
   #     breakeven_buffer: 5
-  #     extend_tp: true
-  #     tp_extension_ratio: 0.5
   #     max_ratchets: 10
 
   GOL:
@@ -41,18 +50,37 @@ instruments:
     # TP is a distant ceiling; ratcheting SL is the primary exit mechanism.
     # Informed by Clenow/Carver/AQR research on trend-following exits.
     default_tp_ticks: 300
-    default_sl_ticks: 100
+    # 200 ticks = $20.00 price = 0.44% at ~$4570. Covers normal 1-min wicks.
+    default_sl_ticks: 200
+    # Phase 1.6: GOL's p99 5-min bar range on 04-21 burn-in was 0.45% of price;
+    # default 0.5%/1.5% thresholds tag every bar `low`. Tighter bucketing makes
+    # the regime tagger surface med/high for Phase 7 velocity calibration.
+    regime:
+      atr_pct_thresholds: [0.15, 0.40]
     ratchet:
       ratchet_step: 30
       sl_trail_ratio: 0.6
-      breakeven_threshold: 50
+      breakeven_threshold: 80
       breakeven_buffer: 60
-      extend_tp: true
-      tp_extension_ratio: 0.5
       max_ratchets: 50
-      # Broker safety net: limit offset from stop trigger (100 ticks = $10.00)
-      # Primary exit is client-side soft stop with market order
-      sl_slippage_ticks: 100
+      # Disaster-stop limit offset from trigger (150 ticks = $15.00).
+      # Primary exit is client-side soft stop with market order.
+      sl_slippage_ticks: 150
+      # Phase 3: disaster stop sits at 1.5 * 200 = 300 ticks ($30.00, 0.66%)
+      # from entry. Placed once at adoption; never trailed.
+      disaster_stop_multiplier: 1.5
+      # TP scale-out ladder (Phase 2): replaces extend_tp at adoption when set.
+      # Equal quartiles; ticks = offset from entry, qty_pct sums to 1.0.
+      # Farthest rung (300) aligns with default_tp_ticks.
+      tp_ladder:
+        - ticks: 100
+          qty_pct: 0.25
+        - ticks: 150
+          qty_pct: 0.25
+        - ticks: 200
+          qty_pct: 0.25
+        - ticks: 300
+          qty_pct: 0.25
 
   SLR:
     display_name: "Nano Silver"
@@ -63,15 +91,32 @@ instruments:
     # breakeven_buffer=24 ticks * $0.25 = $6.00/contract (covers $5.33 fees)
     default_tp_ticks: 200
     default_sl_ticks: 100
+    # Phase 1.6: mirrors GOL's calibration (same p99 ~0.48% character on
+    # 04-21 burn-in). Defaults would stick at 100% `low`.
+    regime:
+      atr_pct_thresholds: [0.15, 0.40]
     ratchet:
       ratchet_step: 60
       sl_trail_ratio: 0.5
       breakeven_threshold: 40
       breakeven_buffer: 24
-      extend_tp: true
-      tp_extension_ratio: 0.5
       max_ratchets: 50
       sl_slippage_ticks: 200
+      # Phase 3: disaster stop sits at 1.5 * 100 = 150 ticks ($0.75 / 1.05%
+      # at ~$71) from entry. Placed once at adoption; never trailed.
+      disaster_stop_multiplier: 1.5
+      # TP scale-out ladder: equal quartiles, ~3x/5x/7x/10x ratchet_step.
+      # Farthest rung exceeds default_tp_ticks by design (let winners run).
+      # Caveat: SLR has thinnest book; deep rungs may fill poorly on rip-throughs.
+      tp_ladder:
+        - ticks: 180
+          qty_pct: 0.25
+        - ticks: 300
+          qty_pct: 0.25
+        - ticks: 420
+          qty_pct: 0.25
+        - ticks: 600
+          qty_pct: 0.25
 
   # BIP (Nano Bitcoin Perpetual) -- weekend test instrument.
   # Key corrected from "BTC-PERP" to "BIP" to match Coinbase product prefix.
@@ -85,15 +130,32 @@ instruments:
     tick_value: 0.05
     default_tp_ticks: 500
     default_sl_ticks: 200
+    # Phase 1.6: BIP's 04-22 burn-in p50=0.15%, p99=0.60%, max=0.67% of price.
+    # Defaults (0.5/1.5) leave 99%+ of bars in `low`; the same tightened band
+    # that works for GOL/SLR spans BIP's distribution across all three buckets.
+    regime:
+      atr_pct_thresholds: [0.15, 0.40]
     ratchet:
       ratchet_step: 50
       sl_trail_ratio: 0.5
-      breakeven_threshold: 50
+      breakeven_threshold: 150
       breakeven_buffer: 120
-      extend_tp: true
-      tp_extension_ratio: 0.5
       max_ratchets: 50
       sl_slippage_ticks: 40
+      # Phase 3: disaster stop sits at 1.5 * 200 = 300 ticks ($1500 / ~1.45%
+      # at ~$103k) from entry. Placed once at adoption; never trailed.
+      disaster_stop_multiplier: 1.5
+      # TP scale-out ladder: equal quartiles, ~3x/5x/7x/10x ratchet_step.
+      # Farthest rung matches default_tp_ticks for clean alignment.
+      tp_ladder:
+        - ticks: 150
+          qty_pct: 0.25
+        - ticks: 250
+          qty_pct: 0.25
+        - ticks: 350
+          qty_pct: 0.25
+        - ticks: 500
+          qty_pct: 0.25
 
   # ETH-PERP removed -- not actively traded.
   # To re-enable, uncomment and adjust parameters.
@@ -108,7 +170,5 @@ instruments:
   #     sl_trail_ratio: 0.6
   #     breakeven_threshold: 750
   #     breakeven_buffer: 100
-  #     extend_tp: true
-  #     tp_extension_ratio: 0.5
   #     max_ratchets: 15
   #     sl_slippage_ticks: 500

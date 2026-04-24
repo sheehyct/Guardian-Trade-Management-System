@@ -9,14 +9,12 @@ Covers:
 
 import asyncio
 import json
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from guardian.coinbase.client import CoinbaseAPIError
 from guardian.coinbase.event_loop import CoinbaseEventLoop
-from guardian.coinbase.models import CompletedFuturesTrade, RatchetBracket
+from guardian.coinbase.models import RatchetBracket
 from guardian.coinbase.position_detector import PositionDetector
 from guardian.coinbase.position_tracker import CoinbasePositionTracker
 from guardian.coinbase.price_feed import CoinbasePriceFeed
@@ -125,7 +123,11 @@ def mock_health():
 
 @pytest.fixture
 def event_loop_instance(
-    coinbase_config, mock_feed, mock_ratchet, mock_detector, tmp_path,
+    coinbase_config,
+    mock_feed,
+    mock_ratchet,
+    mock_detector,
+    tmp_path,
 ):
     """CoinbaseEventLoop wired with mocks and a real tracker (empty state)."""
     tracker = CoinbasePositionTracker(tmp_path / "el_state.json")
@@ -185,9 +187,7 @@ class TestStateFileRecovery:
         assert tracker.get_all_positions() == {}
         assert tracker.get_active_positions() == []
 
-    def test_ratchet_count_preserved_across_restart(
-        self, state_file, sample_state_data
-    ):
+    def test_ratchet_count_preserved_across_restart(self, state_file, sample_state_data):
         """A bracket with ratchet_count=3 must survive a save/load round-trip."""
         tracker1 = CoinbasePositionTracker(state_file)
         bracket = RatchetBracket.from_dict(sample_state_data["CL-28MAR26-CDE"])
@@ -214,8 +214,13 @@ class TestEventLoopCrashRecovery:
 
     @pytest.mark.asyncio
     async def test_event_loop_subscribes_recovered_positions(
-        self, coinbase_config, mock_feed, mock_ratchet, mock_detector,
-        sample_bracket, tmp_path,
+        self,
+        coinbase_config,
+        mock_feed,
+        mock_ratchet,
+        mock_detector,
+        sample_bracket,
+        tmp_path,
     ):
         """When the tracker already has positions from a state file, start()
         must subscribe them to the price feed."""
@@ -246,8 +251,13 @@ class TestEventLoopCrashRecovery:
 
     @pytest.mark.asyncio
     async def test_event_loop_health_check_updates_on_start(
-        self, coinbase_config, mock_feed, mock_ratchet, mock_detector,
-        mock_health, tmp_path,
+        self,
+        coinbase_config,
+        mock_feed,
+        mock_ratchet,
+        mock_detector,
+        mock_health,
+        tmp_path,
     ):
         """Health check should receive status='running' when the loop starts."""
         tracker = CoinbasePositionTracker(tmp_path / "hc_start.json")
@@ -264,15 +274,21 @@ class TestEventLoopCrashRecovery:
         try:
             mock_health.update.assert_called_once()
             call_kwargs = mock_health.update.call_args
-            assert call_kwargs[1]["status"] == "running" or \
-                call_kwargs.kwargs["status"] == "running"
+            assert (
+                call_kwargs[1]["status"] == "running" or call_kwargs.kwargs["status"] == "running"
+            )
         finally:
             await loop.stop()
 
     @pytest.mark.asyncio
     async def test_event_loop_health_check_updates_on_stop(
-        self, coinbase_config, mock_feed, mock_ratchet, mock_detector,
-        mock_health, tmp_path,
+        self,
+        coinbase_config,
+        mock_feed,
+        mock_ratchet,
+        mock_detector,
+        mock_health,
+        tmp_path,
     ):
         """Health check should receive status='stopped' when the loop stops."""
         tracker = CoinbasePositionTracker(tmp_path / "hc_stop.json")
@@ -290,13 +306,19 @@ class TestEventLoopCrashRecovery:
 
         # Last update call should set status="stopped"
         last_call = mock_health.update.call_args_list[-1]
-        assert last_call.kwargs.get("status") == "stopped" or \
-            (last_call[1] and last_call[1].get("status") == "stopped")
+        assert last_call.kwargs.get("status") == "stopped" or (
+            last_call[1] and last_call[1].get("status") == "stopped"
+        )
 
     @pytest.mark.asyncio
     async def test_heartbeat_loop_writes_periodically(
-        self, coinbase_config, mock_feed, mock_ratchet, mock_detector,
-        mock_health, tmp_path,
+        self,
+        coinbase_config,
+        mock_feed,
+        mock_ratchet,
+        mock_detector,
+        mock_health,
+        tmp_path,
     ):
         """Heartbeat loop should call health.heartbeat() after the interval."""
         tracker = CoinbasePositionTracker(tmp_path / "hb_state.json")
@@ -331,7 +353,11 @@ class TestPositionDetectorRecovery:
 
     @pytest.mark.asyncio
     async def test_detector_journals_offline_close(
-        self, mock_client, coinbase_config, sample_bracket, tmp_path,
+        self,
+        mock_client,
+        coinbase_config,
+        sample_bracket,
+        tmp_path,
     ):
         """If a position is tracked locally but absent from the broker, the
         detector should create a CompletedFuturesTrade for it."""
@@ -360,7 +386,11 @@ class TestPositionDetectorRecovery:
 
     @pytest.mark.asyncio
     async def test_detector_recreates_missing_sl_on_health_check(
-        self, mock_client, coinbase_config, sample_bracket, tmp_path,
+        self,
+        mock_client,
+        coinbase_config,
+        sample_bracket,
+        tmp_path,
     ):
         """If the SL order is gone but the position is still on the broker,
         the detector should place a new SL order."""
@@ -370,12 +400,15 @@ class TestPositionDetectorRecovery:
         tracker.add_position(sample_bracket)
 
         # Position still exists on broker
-        mock_client.get_position = AsyncMock(return_value={
-            "product_id": "CL-28MAR26-CDE",
-            "side": "LONG",
-            "number_of_contracts": "1",
-            "avg_entry_price": "68.00",
-        })
+        mock_client.get_position = AsyncMock(
+            return_value={
+                "product_id": "CL-28MAR26-CDE",
+                "side": "LONG",
+                "number_of_contracts": "1",
+                "avg_entry_price": "68.00",
+            }
+        )
+
         # SL order is gone (not open), TP order is still open
         async def fake_get_order(order_id):
             if order_id == "tp-still-open":
@@ -411,7 +444,10 @@ class TestRatchetManagerSafety:
     """RatchetManager order failure handling."""
 
     def test_ratchet_step_1_is_memory_only(
-        self, mock_client, sample_bracket, tmp_path,
+        self,
+        mock_client,
+        sample_bracket,
+        tmp_path,
     ):
         """Ratchet step 1 updates soft stop in memory only (no broker trail).
 
@@ -427,11 +463,12 @@ class TestRatchetManagerSafety:
         # 60 ticks MFE -> 1 ratchet step
         sample_bracket.current_price = 68.60
         sample_bracket.max_favorable_price = 68.60
-        sample_bracket.extend_tp = False
         tracker.add_position(sample_bracket)
 
         manager = RatchetManager(
-            client=mock_client, tracker=tracker, dry_run=False,
+            client=mock_client,
+            tracker=tracker,
+            dry_run=False,
         )
 
         manager.evaluate(sample_bracket)
@@ -447,7 +484,10 @@ class TestRatchetManagerSafety:
         mock_client.create_stop_limit_order.assert_not_awaited()
 
     def test_ratchet_persists_state_after_memory_update(
-        self, mock_client, sample_bracket, tmp_path,
+        self,
+        mock_client,
+        sample_bracket,
+        tmp_path,
     ):
         """Ratchet step updates bracket in memory; event loop persist writes
         it to disk. This test mimics the event loop calling persist after
@@ -461,11 +501,12 @@ class TestRatchetManagerSafety:
         # 60 ticks MFE -> 1 ratchet step
         sample_bracket.current_price = 68.60
         sample_bracket.max_favorable_price = 68.60
-        sample_bracket.extend_tp = False
         tracker.add_position(sample_bracket)
 
         manager = RatchetManager(
-            client=mock_client, tracker=tracker, dry_run=False,
+            client=mock_client,
+            tracker=tracker,
+            dry_run=False,
         )
 
         manager.evaluate(sample_bracket)
@@ -475,7 +516,6 @@ class TestRatchetManagerSafety:
         # State should be persisted to disk
         state_file = tmp_path / "ratchet_persist.json"
         assert state_file.exists()
-        import json
         with open(state_file) as f:
             data = json.load(f)
         saved = data[sample_bracket.product_id]
@@ -507,7 +547,6 @@ class TestBrokerSlPriceStateCompat:
     def test_state_without_broker_sl_price_defaults_to_none(self, state_file):
         """State file from before GUARDIAN-19 (no broker_sl_price) loads
         correctly with broker_sl_price defaulting to None."""
-        import json
         old_state = {
             "CL-28MAR26-CDE": {
                 "product_id": "CL-28MAR26-CDE",
@@ -552,22 +591,25 @@ class TestBrokerSlPriceStateCompat:
         assert loaded.broker_sl_price is None
 
     def test_broker_sl_price_persisted_after_breakeven(
-        self, mock_client, sample_bracket, tmp_path,
+        self,
+        mock_client,
+        sample_bracket,
+        tmp_path,
     ):
-        """After breakeven, broker_sl_price is written to state and survives
-        a tracker reload."""
+        """Phase 3: after breakeven, broker_sl_price stays at the disaster
+        level set at adoption and survives a tracker reload (breakeven only
+        moves the in-memory soft stop; the broker stop never moves)."""
         tracker = CoinbasePositionTracker(tmp_path / "be_persist.json")
-        sample_bracket.sl_order_id = "sl-original"
+        sample_bracket.sl_order_id = "disaster-sl"
         sample_bracket.sl_price = 67.20
+        sample_bracket.broker_sl_price = 66.80  # disaster level
         sample_bracket.breakeven_hit = False
-        sample_bracket.broker_sl_price = None
         tracker.add_position(sample_bracket)
 
-        # Simulate breakeven: update bracket and persist
+        # Simulate breakeven: only sl_price (soft stop) moves.
         sample_bracket.sl_price = 68.05
-        sample_bracket.broker_sl_price = 68.05
         sample_bracket.breakeven_hit = True
-        sample_bracket.sl_order_id = "sl-at-breakeven"
+        # sl_order_id + broker_sl_price unchanged
         tracker.persist()
 
         # Reload from disk
@@ -575,5 +617,54 @@ class TestBrokerSlPriceStateCompat:
         loaded = tracker2.get_position(sample_bracket.product_id)
 
         assert loaded is not None
-        assert loaded.broker_sl_price == pytest.approx(68.05)
+        # Broker disaster stop unchanged through breakeven
+        assert loaded.broker_sl_price == pytest.approx(66.80)
+        assert loaded.sl_order_id == "disaster-sl"
+        assert loaded.sl_price == pytest.approx(68.05)
         assert loaded.breakeven_hit is True
+
+    def test_state_without_disaster_stop_multiplier_defaults_to_one_point_five(self, state_file):
+        """Phase 3: old state files (before GUARDIAN-32) load cleanly with
+        disaster_stop_multiplier defaulting to 1.5."""
+        old_state = {
+            "CL-28MAR26-CDE": {
+                "product_id": "CL-28MAR26-CDE",
+                "side": "LONG",
+                "entry_price": 68.0,
+                "quantity": 1,
+                "tp_order_id": None,
+                "tp_price": 69.5,
+                "sl_order_id": None,
+                "sl_price": 67.2,
+                "broker_sl_price": 67.2,  # pre-Phase-3 broker stop at soft level
+                "status": "monitoring",
+                "ratchet_count": 0,
+                "breakeven_hit": False,
+                "ratchet_step": 50.0,
+                "sl_trail_ratio": 0.6,
+                "breakeven_threshold": 50.0,
+                "breakeven_buffer": 5.0,
+                "max_ratchets": 10,
+                "sl_slippage_ticks": 100,
+                "tick_size": 0.01,
+                "tick_value": 1.0,
+                "instrument_name": "Micro Crude Oil",
+                "max_favorable_price": None,
+                "max_adverse_price": None,
+                "current_price": None,
+                "last_price_update": None,
+                "created_at": "2026-03-25T10:00:00",
+                "closed_at": None,
+                "close_reason": None,
+                "realized_pnl": None,
+                # disaster_stop_multiplier intentionally ABSENT (pre-Phase 3)
+            }
+        }
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(old_state))
+
+        tracker = CoinbasePositionTracker(state_file)
+        loaded = tracker.get_position("CL-28MAR26-CDE")
+
+        assert loaded is not None
+        assert loaded.disaster_stop_multiplier == 1.5

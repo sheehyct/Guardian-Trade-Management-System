@@ -1,5 +1,5 @@
 # GUARDIAN Exit Profiles
-# Generated from historical MFE/MAE analysis
+# Generated: 2026-02-26 from TradesViz historical analysis (792 trades)
 #
 # IMPORTANT: These are data-informed starting points, not optimized parameters.
 # The data tells us DIRECTION (targets too low, stops too tight for options)

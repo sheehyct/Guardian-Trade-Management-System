@@ -99,6 +99,11 @@ async def main(config):
     except ImportError:
         TrailingStopManager = None
 
+    try:
+        from guardian.atlas_bridge import AtlasBridge
+    except ImportError:
+        AtlasBridge = None
+
     async with TradierClient(config.tradier, dry_run=config.dry_run) as client:
         # Initialize components
         tracker = PositionTracker(config.state_file) if PositionTracker else None
@@ -389,6 +394,47 @@ async def main(config):
                     symbol, exc_info=True,
                 )
 
+        # Initialize ATLAS Signal Bridge (optional, config-gated)
+        atlas_bridge = None
+        if AtlasBridge and config.atlas_bridge.enabled:
+            ab_cfg = config.atlas_bridge
+            if not ab_cfg.executions_path:
+                logger.warning(
+                    "ATLAS bridge enabled but no executions_path configured -- "
+                    "bridge will not start"
+                )
+            else:
+                atlas_bridge = AtlasBridge(
+                    executions_path=Path(ab_cfg.executions_path),
+                    poll_interval=ab_cfg.poll_interval_seconds,
+                    dry_run=config.dry_run,
+                    mirrored_signals_path=ab_cfg.mirrored_signals_path,
+                )
+
+                async def on_atlas_mirror(entry):
+                    """Mirror an ATLAS entry to Tradier via buy_to_open."""
+                    osi_symbol = entry.get("osi_symbol")
+                    contracts = entry.get("contracts", 1)
+                    premium = entry.get("premium", 0)
+                    signal_key = entry.get("signal_key", "unknown")
+
+                    # Place buy_to_open limit order at ATLAS premium
+                    resp = await client.place_option_order(
+                        option_symbol=osi_symbol,
+                        side="buy_to_open",
+                        quantity=contracts,
+                        order_type="limit",
+                        price=premium,
+                        duration="day",
+                    )
+                    order_id = resp.get("order", {}).get("id")
+                    logger.info(
+                        "ATLAS MIRROR ORDER: %s -> %s (%d @ $%.2f) order=#%s",
+                        signal_key, osi_symbol, contracts, premium, order_id,
+                    )
+
+                atlas_bridge.set_mirror_callback(on_atlas_mirror)
+
         # Graceful shutdown
         shutdown_event = asyncio.Event()
 
@@ -444,6 +490,14 @@ async def main(config):
             logger.info("Trailing stops: enabled")
         else:
             logger.info("Trailing stops: disabled")
+        if atlas_bridge:
+            logger.info(
+                "ATLAS bridge: watching %s (%.0fs interval)",
+                config.atlas_bridge.executions_path,
+                config.atlas_bridge.poll_interval_seconds,
+            )
+        else:
+            logger.info("ATLAS bridge: disabled")
         logger.info("=" * 60)
         logger.info("Listening for trades... Enter positions via TradingView/Tradier.")
 
@@ -462,11 +516,13 @@ async def main(config):
                 _heartbeat_loop(health, shutdown_event), name="heartbeat"
             )
 
-        # Start VIX monitor and PriceMonitor before main loop
+        # Start VIX monitor, PriceMonitor, and ATLAS bridge before main loop
         if vix_monitor:
             await vix_monitor.start()
         if price_monitor:
             await price_monitor.start()
+        if atlas_bridge:
+            await atlas_bridge.start()
 
         try:
             await monitor.start()
@@ -476,6 +532,8 @@ async def main(config):
                 await monitor.stop()
             except Exception:
                 logger.exception("Monitor stop failed during cleanup")
+            if atlas_bridge:
+                await atlas_bridge.stop()
             if heartbeat_task and not heartbeat_task.done():
                 heartbeat_task.cancel()
                 try:

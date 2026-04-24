@@ -209,6 +209,7 @@ class TradierClient:
 
         POST /v1/accounts/{account_id}/orders
         General-purpose method for buy_to_open, sell_to_close, etc.
+        Used by AtlasBridge to mirror ATLAS entries.
         """
         path = f"/v1/accounts/{self.config.account_id}/orders"
         form_data = {

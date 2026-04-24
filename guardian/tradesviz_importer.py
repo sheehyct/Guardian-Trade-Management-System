@@ -13,7 +13,7 @@ Merging on symbol + open timestamp gives the complete picture.
 import csv
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from guardian.trade_classifier import TradeCategory, classify_trade

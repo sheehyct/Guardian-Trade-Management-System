@@ -4,6 +4,7 @@ Records every trade managed by GUARDIAN for later analysis.
 
 Output format compatible with:
 - TradesViz CSV import
+- ATLAS Trade Analytics Engine (future integration)
 - Standalone analysis notebooks
 
 Key data captured per trade:
@@ -47,9 +48,9 @@ class CompletedTrade:
     mfe_pct: float | None = None
     mae_pct: float | None = None
     # V3 additions (validation tracking / scorecard):
-    profile_key: str | None = None    # Exit profile category used
-    vix_regime: str | None = None     # VIX regime at entry
-    vix_at_entry: float | None = None # VIX level at entry
+    profile_key: str | None = None  # Exit profile category used
+    vix_regime: str | None = None  # VIX regime at entry
+    vix_at_entry: float | None = None  # VIX level at entry
     # V4 additions (trailing stops):
     trailing_stop_active: bool = False
     trailing_stop_price: float | None = None
@@ -69,7 +70,8 @@ def build_completed_trade(bracket, exit_event: dict) -> CompletedTrade:
     if raw_exit_price is None:
         logger.error(
             "Exit event missing avg_fill_price for %s -- P&L will be inaccurate: %s",
-            bracket.position_symbol, exit_event,
+            bracket.position_symbol,
+            exit_event,
         )
     exit_price = float(raw_exit_price) if raw_exit_price is not None else 0.0
     exit_time = datetime.now()
@@ -84,7 +86,8 @@ def build_completed_trade(bracket, exit_event: dict) -> CompletedTrade:
             logger.warning(
                 "Could not parse exit timestamp '%s' for %s -- "
                 "using current time; hold_duration will be approximate",
-                raw_date, bracket.position_symbol,
+                raw_date,
+                bracket.position_symbol,
             )
 
     entry_price = bracket.entry_price
@@ -241,36 +244,40 @@ class TradeLogger:
                 )
 
     def _save(self):
-        """Persist to JSON with atomic write."""
-        records = []
-        for trade in self._trades:
-            d = asdict(trade)
-            d["entry_time"] = trade.entry_time.isoformat()
-            d["exit_time"] = trade.exit_time.isoformat()
-            records.append(d)
-
+        """Persist to JSONL with atomic write (one JSON object per line)."""
         tmp_path = self.journal_path.with_suffix(".tmp")
         with open(tmp_path, "w") as f:
-            json.dump(records, f, indent=2)
+            for trade in self._trades:
+                d = asdict(trade)
+                d["entry_time"] = trade.entry_time.isoformat()
+                d["exit_time"] = trade.exit_time.isoformat()
+                f.write(json.dumps(d) + "\n")
         os.replace(tmp_path, self.journal_path)
 
     def _load(self):
-        """Load from JSON."""
+        """Load from JSONL (one JSON object per line)."""
         if not self.journal_path.exists():
             logger.info("No trade journal found, starting fresh")
             return
 
         try:
             with open(self.journal_path) as f:
-                records = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning("Corrupt journal file %s: %s - starting fresh", self.journal_path, e)
+                lines = f.readlines()
+        except OSError as e:
+            logger.warning("Cannot read journal file %s: %s - starting fresh", self.journal_path, e)
             self._trades = []
             return
 
-        for record in records:
-            record["entry_time"] = datetime.fromisoformat(record["entry_time"])
-            record["exit_time"] = datetime.fromisoformat(record["exit_time"])
-            self._trades.append(CompletedTrade(**record))
+        for i, line in enumerate(lines):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+                record["entry_time"] = datetime.fromisoformat(record["entry_time"])
+                record["exit_time"] = datetime.fromisoformat(record["exit_time"])
+                self._trades.append(CompletedTrade(**record))
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+                logger.warning("Skipping corrupt journal entry %d: %s", i, e)
 
         logger.info("Loaded %d trades from journal", len(self._trades))

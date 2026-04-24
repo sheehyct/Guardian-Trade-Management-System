@@ -8,7 +8,7 @@ table that should be updated annually (typically in December for the following y
 Sources for NYSE holiday schedule: https://www.nyse.com/markets/hours-calendars
 """
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
